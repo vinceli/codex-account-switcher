@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Codex 遠端帳號切換戰情室</title>
+  <title>Codex / Antigravity 遠端帳號切換戰情室</title>
   <style>
     :root {
       --bg: #090d16;
@@ -13,6 +13,7 @@
       --card-locked-border: rgba(239, 68, 68, 0.35);
       --primary: #38bdf8;
       --primary-hover: #0ea5e9;
+      --accent-ag: #a78bfa;
       --danger: #ef4444;
       --warning: #f59e0b;
       --success: #10b981;
@@ -43,9 +44,11 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
       padding-bottom: 16px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      flex-wrap: wrap;
+      gap: 12px;
     }
     .header-left h1 {
       font-size: 24px;
@@ -108,6 +111,41 @@
       background: rgba(255, 255, 255, 0.15);
     }
 
+    /* Product Tabs */
+    .product-tabs {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      padding: 10px 20px;
+      border-radius: 10px;
+      background: rgba(30, 41, 59, 0.6);
+      color: var(--text-muted);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tab-btn:hover {
+      color: var(--text);
+      background: rgba(30, 41, 59, 0.9);
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .tab-btn.active[data-product="codex"] {
+      background: rgba(14, 165, 233, 0.18);
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.5);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.18);
+    }
+    .tab-btn.active[data-product="antigravity"] {
+      background: rgba(139, 92, 246, 0.2);
+      color: #ddd6fe;
+      border-color: rgba(167, 139, 250, 0.55);
+      box-shadow: 0 0 14px rgba(167, 139, 250, 0.2);
+    }
+
     /* Target Bar */
     .target-bar {
       background: rgba(30, 41, 59, 0.6);
@@ -118,11 +156,20 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
       font-size: 13px;
     }
     .target-info span {
       color: var(--primary);
       font-weight: 600;
+    }
+    .target-info code {
+      background: rgba(15, 23, 42, 0.8);
+      padding: 2px 7px;
+      border-radius: 5px;
+      color: #e2e8f0;
+      font-size: 12px;
     }
 
     /* Lock Screen (PIN) */
@@ -217,10 +264,16 @@
       overflow: hidden;
       transition: transform 0.2s, box-shadow 0.2s, border-color 0.2s;
     }
+    .card.ag-card {
+      border-color: rgba(167, 139, 250, 0.25);
+    }
     .card:hover {
       transform: translateY(-2px);
       box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
       border-color: rgba(56, 189, 248, 0.4);
+    }
+    .card.ag-card:hover {
+      border-color: rgba(167, 139, 250, 0.48);
     }
 
     /* Locked Card Styling */
@@ -243,11 +296,13 @@
       justify-content: space-between;
       align-items: flex-start;
       margin-bottom: 12px;
+      gap: 10px;
     }
     .account-name {
       font-size: 17px;
       font-weight: 700;
       color: #fff;
+      word-break: break-all;
     }
     .account-email {
       font-size: 12px;
@@ -264,6 +319,7 @@
       color: #e2e8f0;
       text-transform: uppercase;
       letter-spacing: 0.5px;
+      white-space: nowrap;
     }
 
     .locked-badge {
@@ -297,10 +353,11 @@
     .quota-meta {
       display: flex;
       justify-content: space-between;
+      gap: 8px;
       font-size: 12px;
     }
-    .quota-label { color: var(--text-muted); }
-    .quota-val { font-weight: 600; }
+    .quota-label { color: var(--text-muted); white-space: nowrap; }
+    .quota-val { font-weight: 600; text-align: right; }
     .progress-track {
       height: 6px;
       background: rgba(255, 255, 255, 0.1);
@@ -320,6 +377,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 10px;
     }
     .saved-time {
       font-size: 11px;
@@ -331,9 +389,17 @@
       padding: 8px 14px;
       font-size: 13px;
       box-shadow: 0 2px 8px rgba(14, 165, 233, 0.3);
+      white-space: nowrap;
     }
-    .btn-switch:hover {
+    .btn-switch:hover:not(:disabled) {
       box-shadow: 0 4px 12px rgba(14, 165, 233, 0.5);
+    }
+    .ag-card .btn-switch:not(:disabled) {
+      background: linear-gradient(135deg, #7c3aed, #8b5cf6);
+      box-shadow: 0 2px 8px rgba(139, 92, 246, 0.35);
+    }
+    .ag-card .btn-switch:hover:not(:disabled) {
+      box-shadow: 0 4px 12px rgba(139, 92, 246, 0.55);
     }
     .btn-switch:disabled {
       background: rgba(255, 255, 255, 0.08);
@@ -358,7 +424,7 @@
       opacity: 0;
       transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
       z-index: 2000;
-      max-width: 400px;
+      max-width: 440px;
       font-size: 14px;
     }
     #toast.show {
@@ -376,7 +442,7 @@
     <div class="pin-card">
       <div style="font-size: 40px; margin-bottom: 12px;">🛡️</div>
       <h2>請輸入 6 碼動態驗證碼</h2>
-      <p>驗證碼顯示於主機 (192.168.1.168) 切換工具畫面上</p>
+      <p>驗證碼顯示於主機切換工具畫面上</p>
       <div class="pin-input-group">
         <input type="password" maxlength="1" class="pin-digit" autofocus>
         <input type="password" maxlength="1" class="pin-digit">
@@ -393,8 +459,8 @@
   <div class="container">
     <header>
       <div class="header-left">
-        <h1>⚡ Codex 遠端帳號切換戰情室</h1>
-        <div class="subtitle" id="host-subinfo">主機：192.168.1.168 | 安全 SSH 憑證通道</div>
+        <h1>⚡ Codex / Antigravity 遠端帳號切換戰情室</h1>
+        <div class="subtitle" id="host-subinfo">安全 SSH 憑證通道（Codex ＆ Antigravity）</div>
       </div>
       <div class="header-actions">
         <span class="badge badge-live">服務運行中</span>
@@ -403,14 +469,20 @@
       </div>
     </header>
 
+    <!-- 產品分頁列 -->
+    <div class="product-tabs" role="tablist">
+      <button class="tab-btn active" data-product="codex" role="tab" aria-selected="true">⚡ Codex</button>
+      <button class="tab-btn" data-product="antigravity" role="tab" aria-selected="false">🌌 Antigravity</button>
+    </div>
+
     <!-- 目標副機資訊列 -->
     <div class="target-bar">
       <div class="target-info">
-        目標副機：<span id="target-host-display">CentOS 8 (192.168.1.195)</span> 
-        &nbsp;|&nbsp; 
-        身分：<span id="target-user-display">vince</span> 
-        &nbsp;|&nbsp; 
-        目標路徑：<code>~/.codex/auth.json</code>
+        目標副機：<span id="target-host-display">Linux 副機 (192.168.1.195)</span>
+        &nbsp;|&nbsp;
+        身分：<span id="target-user-display">vince</span>
+        &nbsp;|&nbsp;
+        目標儲存：<code id="target-storage-display">~/.codex/auth.json</code>
       </div>
       <div style="color: var(--text-muted); font-size: 12px;">
         已啟用防衝突安全保護
@@ -428,6 +500,12 @@
   <script>
     let authToken = localStorage.getItem('codex_web_token') || '';
     let systemStatus = {};
+    let currentProduct = 'codex';
+    let toastTimer = null;
+
+    if (window.location.hostname) {
+      document.getElementById('host-subinfo').textContent = `主機：${window.location.hostname} | 安全 SSH 憑證通道`;
+    }
 
     const digits = document.querySelectorAll('.pin-digit');
     digits.forEach((digit, index) => {
@@ -447,12 +525,48 @@
     });
 
     document.getElementById('btn-submit-pin').addEventListener('click', handlePinSubmit);
-    document.getElementById('btn-refresh').addEventListener('click', loadAccounts);
+    document.getElementById('btn-refresh').addEventListener('click', () => {
+      loadStatus();
+      loadAccounts();
+    });
     document.getElementById('btn-logout').addEventListener('click', () => {
       authToken = '';
       localStorage.removeItem('codex_web_token');
       showPinOverlay();
     });
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const prod = btn.dataset.product;
+        if (!prod || prod === currentProduct) return;
+        currentProduct = prod;
+        document.querySelectorAll('.tab-btn').forEach(b => {
+          const active = b.dataset.product === currentProduct;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        updateTargetStorageDisplay();
+        loadAccounts();
+      });
+    });
+
+    function escapeHtml(str) {
+      return String(str === null || str === undefined ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function updateTargetStorageDisplay() {
+      const storageEl = document.getElementById('target-storage-display');
+      if (currentProduct === 'antigravity') {
+        storageEl.textContent = 'GNOME Keyring (gemini:antigravity)';
+      } else {
+        storageEl.textContent = systemStatus.remote_codex_path || '~/.codex/auth.json';
+      }
+    }
 
     function showPinOverlay() {
       document.getElementById('pin-overlay').style.display = 'flex';
@@ -468,7 +582,8 @@
       const toast = document.getElementById('toast');
       toast.textContent = msg;
       toast.className = 'show ' + type;
-      setTimeout(() => { toast.className = ''; }, 4000);
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.className = ''; }, 4500);
     }
 
     async function handlePinSubmit() {
@@ -489,6 +604,7 @@
         if (data.success) {
           authToken = data.token;
           localStorage.setItem('codex_web_token', authToken);
+          document.getElementById('pin-error-msg').textContent = '';
           hidePinOverlay();
           loadStatus();
           loadAccounts();
@@ -511,11 +627,12 @@
         }
         systemStatus = await res.json();
         if (systemStatus.remote_host) {
-          document.getElementById('target-host-display').textContent = `CentOS 8 (${systemStatus.remote_host})`;
+          document.getElementById('target-host-display').textContent = `Linux 副機 (${systemStatus.remote_host})`;
         }
         if (systemStatus.remote_user) {
           document.getElementById('target-user-display').textContent = systemStatus.remote_user;
         }
+        updateTargetStorageDisplay();
       } catch (e) { }
     }
 
@@ -529,8 +646,9 @@
 
     async function loadAccounts() {
       if (!authToken) { showPinOverlay(); return; }
+      const requestedProduct = currentProduct;
       try {
-        const res = await fetch('/api/accounts', {
+        const res = await fetch(`/api/accounts?product=${encodeURIComponent(requestedProduct)}`, {
           headers: { 'X-Session-Token': authToken }
         });
         if (res.status === 401) {
@@ -538,39 +656,56 @@
           return;
         }
         const accounts = await res.json();
-        renderAccounts(accounts);
+        if (requestedProduct === currentProduct) {
+          renderAccounts(accounts, requestedProduct);
+        }
       } catch (err) {
         showToast('讀取帳號清單失敗：' + err.message, 'error');
       }
     }
 
-    function renderAccounts(accounts) {
+    function renderAccounts(accounts, product) {
       const grid = document.getElementById('accounts-grid');
       grid.innerHTML = '';
 
       if (!accounts || accounts.length === 0) {
-        grid.innerHTML = '<div style="color: var(--text-muted); grid-column: 1/-1; text-align: center; padding: 40px;">目前尚無已備份的 Codex 帳號。</div>';
+        const label = product === 'antigravity' ? 'Antigravity' : 'Codex';
+        grid.innerHTML = `<div style="color: var(--text-muted); grid-column: 1/-1; text-align: center; padding: 40px;">目前尚無已備份的 ${label} 帳號。</div>`;
         return;
       }
 
       accounts.forEach(acc => {
         const card = document.createElement('div');
         const isLocked = acc.locked === true;
-        card.className = 'card' + (isLocked ? ' locked' : '');
+        const isAg = product === 'antigravity';
+        card.className = 'card' + (isAg ? ' ag-card' : '') + (isLocked ? ' locked' : '');
 
-        const primaryRemaining = (acc.primary_remaining !== null && acc.primary_remaining >= 0) ? acc.primary_remaining : 0;
-        const secondaryRemaining = (acc.secondary_remaining !== null && acc.secondary_remaining >= 0) ? acc.secondary_remaining : 0;
+        const primaryRemaining = (acc.primary_remaining !== null && acc.primary_remaining !== undefined && acc.primary_remaining >= 0) ? acc.primary_remaining : 0;
+        const secondaryRemaining = (acc.secondary_remaining !== null && acc.secondary_remaining !== undefined && acc.secondary_remaining >= 0) ? acc.secondary_remaining : 0;
         const pColor = getQuotaColor(acc.primary_remaining);
         const sColor = getQuotaColor(acc.secondary_remaining);
+
+        let pLabel = '5 小時額度';
+        let sLabel = '每週額度';
+        if (isAg) {
+          pLabel = '模型／5 小時額度 (G/C)';
+          sLabel = '每週額度 (G/C)';
+        } else if (acc.plan === 'API key') {
+          pLabel = '本期已用金額';
+          sLabel = '預算剩餘估算';
+        }
+
+        const displayName = acc.name || acc.email || '未具名帳號';
+        const savedMeta = acc.status ? `${acc.saved || '—'} · ${acc.status}` : (acc.saved || '—');
 
         card.innerHTML = `
           <div>
             <div class="card-header">
               <div>
-                <div class="account-name">${acc.name || '未具名帳號'}</div>
-                ${acc.email && acc.email !== acc.name ? `<div class="account-email">${acc.email}</div>` : ''}
+                <div class="account-name">${escapeHtml(displayName)}</div>
+                ${acc.email && acc.email !== displayName ? `<div class="account-email">${escapeHtml(acc.email)}</div>` : ''}
               </div>
-              <span class="plan-badge">${acc.plan || '—'}</span>
+              <span class="plan-badge">${escapeHtml(acc.plan || '—')}</span>
             </div>
 
             ${isLocked ? `
@@ -582,8 +717,8 @@
             <div class="quota-box">
               <div class="quota-item">
                 <div class="quota-meta">
-                  <span class="quota-label">${acc.plan === 'API key' ? '本期已用金額' : '5 小時額度'}</span>
-                  <span class="quota-val" style="color: ${pColor}">${acc.primary || '未知'}</span>
+                  <span class="quota-label">${escapeHtml(pLabel)}</span>
+                  <span class="quota-val" style="color: ${pColor}">${escapeHtml(acc.primary || '未知')}</span>
                 </div>
                 <div class="progress-track">
                   <div class="progress-fill" style="width: ${primaryRemaining}%; background: ${pColor};"></div>
@@ -591,8 +726,8 @@
               </div>
               <div class="quota-item">
                 <div class="quota-meta">
-                  <span class="quota-label">${acc.plan === 'API key' ? '預算剩餘估算' : '每週額度'}</span>
-                  <span class="quota-val" style="color: ${sColor}">${acc.secondary || '未知'}</span>
+                  <span class="quota-label">${escapeHtml(sLabel)}</span>
+                  <span class="quota-val" style="color: ${sColor}">${escapeHtml(acc.secondary || '未知')}</span>
                 </div>
                 <div class="progress-track">
                   <div class="progress-fill" style="width: ${secondaryRemaining}%; background: ${sColor};"></div>
@@ -602,23 +737,44 @@
           </div>
 
           <div class="card-footer">
-            <div class="saved-time">備份：${acc.saved || '—'}</div>
-            <button class="btn-switch" ${isLocked ? 'disabled' : ''} onclick="switchAccount('${acc.key}', '${acc.name}')">
-              ${isLocked ? '已在主機執勤' : '🚀 切換至 CentOS 副機'}
+            <div class="saved-time">備份：${escapeHtml(savedMeta)}</div>
+            <button class="btn-switch" ${isLocked ? 'disabled' : ''}>
+              ${isLocked ? '已在主機執勤' : '🚀 切換至 Linux 副機'}
             </button>
           </div>
         `;
+
+        if (acc.detail) {
+          const qBox = card.querySelector('.quota-box');
+          if (qBox) qBox.title = acc.detail;
+        }
+
+        const switchBtn = card.querySelector('.btn-switch');
+        if (switchBtn && !isLocked) {
+          switchBtn.addEventListener('click', () => switchAccount(acc.key, displayName, product, switchBtn));
+        }
 
         grid.appendChild(card);
       });
     }
 
-    async function switchAccount(key, name) {
-      if (!confirm(`確定要將帳號「${name}」部署至 CentOS 副機 (192.168.1.195) 嗎？\n\n主機將透過安全 SSH 通道替換 ~/.codex/auth.json 憑證，並自動重新啟動副機的 Codex Desktop。`)) {
+    async function switchAccount(key, name, product, btn) {
+      const host = systemStatus.remote_host || '192.168.1.195';
+      const user = systemStatus.remote_user || 'vince';
+      const confirmMsg = product === 'antigravity'
+        ? `確定要將 Antigravity 帳號「${name}」部署至 Linux 副機 (${host}) 嗎？\n\n主機將檢查副機 GNOME Keyring 解鎖狀態、停止副機 Antigravity Desktop（不影響 IDE）、寫入 gemini:antigravity 憑證並讀回驗證後重新啟動。`
+        : `確定要將 Codex 帳號「${name}」部署至 Linux 副機 (${host}) 嗎？\n\n主機將透過安全 SSH 通道替換 ${systemStatus.remote_codex_path || '~/.codex/auth.json'} 憑證，並自動重新啟動副機的 Codex Desktop。`;
+
+      if (!confirm(confirmMsg)) {
         return;
       }
 
-      showToast(`正在推送「${name}」至 CentOS 副機…`, 'info');
+      const originalText = btn ? btn.textContent : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '部署中…';
+      }
+      showToast(`正在推送「${name}」至 Linux 副機…`, 'info');
 
       try {
         const res = await fetch('/api/switch-remote', {
@@ -628,9 +784,10 @@
             'X-Session-Token': authToken
           },
           body: JSON.stringify({
+            product: product,
             target_key: key,
-            remote_host: systemStatus.remote_host || '192.168.1.195',
-            remote_user: systemStatus.remote_user || 'vince'
+            remote_host: host,
+            remote_user: user
           })
         });
 
@@ -643,6 +800,11 @@
         }
       } catch (err) {
         showToast('❌ 連線或傳輸異常：' + err.message, 'error');
+      } finally {
+        if (btn && !btn.closest('.card.locked')) {
+          btn.disabled = false;
+          btn.textContent = originalText || '🚀 切換至 Linux 副機';
+        }
       }
     }
 

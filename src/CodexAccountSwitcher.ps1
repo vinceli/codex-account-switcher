@@ -1121,9 +1121,19 @@ function Sync-WebDashboardAccounts {
     } catch { }
     $script:CurrentCodexKey = $currentKey
 
+    $agCurrentKey = ''
+    $agCurrentEmail = ''
+    try {
+        $agCurr = Read-AGCurrent
+        $agCurrentKey = $agCurr.Identity.Key
+        $agCurrentEmail = $agCurr.Identity.Email
+    } catch { }
+    $script:CurrentAGKey = $agCurrentKey
+
     if ($script:webHostLockLabel) {
         $displayEmail = if ($currentEmail) { $currentEmail } else { '未登入或未知' }
-        $script:webHostLockLabel.Text = "[鎖定保護] 目前主機執勤帳號：$displayEmail （已鎖定禁止副機切換）"
+        $displayAgEmail = if ($agCurrentEmail) { $agCurrentEmail } else { '未登入或未知' }
+        $script:webHostLockLabel.Text = "[鎖定保護] Codex 主機執勤：$displayEmail ｜ Antigravity 主機執勤：$displayAgEmail （均已鎖定禁止副機切換）"
     }
 
     if (!$script:WebDashboardInstance -or !$script:WebDashboardInstance.IsRunning) { return }
@@ -1147,6 +1157,7 @@ function Sync-WebDashboardAccounts {
                     $credBytes = $rec.Bytes
                 }
 
+                $statusText = if ($item.SubItems.Count -gt 5) { [string]$item.SubItems[5].Text } else { '' }
                 $savedText = if ($item.SubItems.Count -gt 6) { [string]$item.SubItems[6].Text } else { '—' }
 
                 $accounts += [pscustomobject]@{
@@ -1158,6 +1169,8 @@ function Sync-WebDashboardAccounts {
                     Secondary = $p2Text
                     PrimaryRemaining = $p1Val
                     SecondaryRemaining = $p2Val
+                    Status = $statusText
+                    Detail = [string]$item.ToolTipText
                     Saved = $savedText
                     Bytes = $credBytes
                 }
@@ -1175,6 +1188,8 @@ function Sync-WebDashboardAccounts {
                     Secondary = '未知'
                     PrimaryRemaining = -1
                     SecondaryRemaining = -1
+                    Status = ''
+                    Detail = ''
                     Saved = $rec.Saved
                     Bytes = $rec.Bytes
                 }
@@ -1182,9 +1197,82 @@ function Sync-WebDashboardAccounts {
         }
     }
 
+    $agAccounts = @()
+    if ($agList -and $agList.Items.Count -gt 0) {
+        foreach ($item in $agList.Items) {
+            try {
+                $p1Text = [string]$item.SubItems[2].Text
+                $p2Text = [string]$item.SubItems[3].Text
+                $p1Matches = [regex]::Matches($p1Text, '([0-9]+(?:\.[0-9]+)?)%')
+                $p1Val = -1
+                if ($p1Matches.Count -gt 0) {
+                    $p1Val = ($p1Matches | ForEach-Object { [double]$_.Groups[1].Value } | Measure-Object -Minimum).Minimum
+                }
+                $p2Matches = [regex]::Matches($p2Text, '([0-9]+(?:\.[0-9]+)?)%')
+                $p2Val = -1
+                if ($p2Matches.Count -gt 0) {
+                    $p2Val = ($p2Matches | ForEach-Object { [double]$_.Groups[1].Value } | Measure-Object -Minimum).Minimum
+                }
+
+                $credBytes = $null
+                $tagStr = [string]$item.Tag
+                if ($tagStr -and (Test-Path -LiteralPath $tagStr)) {
+                    $rec = Read-AGBackup $tagStr
+                    $credBytes = $rec.Entry.Blob
+                }
+
+                $statusText = if ($item.SubItems.Count -gt 5) { [string]$item.SubItems[5].Text } else { '' }
+                $savedText = if ($item.SubItems.Count -gt 6) { [string]$item.SubItems[6].Text } else { '—' }
+
+                $agAccounts += [pscustomobject]@{
+                    Key = [string]$item.Name
+                    Name = [string]$item.Text
+                    Email = [string]$item.SubItems[0].Text
+                    Plan = [string]$item.SubItems[1].Text
+                    Primary = $p1Text
+                    Secondary = $p2Text
+                    PrimaryRemaining = $p1Val
+                    SecondaryRemaining = $p2Val
+                    Status = $statusText
+                    Detail = [string]$item.ToolTipText
+                    Saved = $savedText
+                    Bytes = $credBytes
+                }
+            } catch { }
+        }
+    } else {
+        foreach ($rec in @(Get-AccountBackups -Antigravity)) {
+            try {
+                $agAccounts += [pscustomobject]@{
+                    Key = $rec.Key
+                    Name = $rec.Email
+                    Email = $rec.Email
+                    Plan = '—'
+                    Primary = '未知'
+                    Secondary = '未知'
+                    PrimaryRemaining = -1
+                    SecondaryRemaining = -1
+                    Status = ''
+                    Detail = ''
+                    Saved = $rec.Saved
+                    Bytes = $rec.Entry.Blob
+                }
+            } catch { }
+        }
+    }
+
     $remoteH = if ($script:webRemoteHostBox) { $script:webRemoteHostBox.Text.Trim() } else { '192.168.1.195' }
     $remoteU = if ($script:webRemoteUserBox) { $script:webRemoteUserBox.Text.Trim() } else { 'vince' }
-    Update-WebDashboardState -HostActiveKey $currentKey -RemoteHost $remoteH -RemoteUser $remoteU -AccountsList $accounts
+    $remoteP = 22
+    if ($script:webRemotePortBox) {
+        $parsedPort = 22
+        if ([int]::TryParse($script:webRemotePortBox.Text.Trim(), [ref]$parsedPort) -and $parsedPort -ge 1 -and $parsedPort -le 65535) {
+            $remoteP = $parsedPort
+        }
+    }
+    $remoteCodexPath = if ($script:webRemotePathBox -and $script:webRemotePathBox.Text.Trim()) { $script:webRemotePathBox.Text.Trim() } else { '~/.codex/auth.json' }
+    $remoteAGBin = if ($script:webRemoteAGBinBox) { $script:webRemoteAGBinBox.Text.Trim() } else { '' }
+    Update-WebDashboardState -HostActiveKey $currentKey -RemoteHost $remoteH -RemoteUser $remoteU -RemotePort $remoteP -RemoteCodexPath $remoteCodexPath -RemoteAGBin $remoteAGBin -AccountsList $accounts -AGHostActiveKey $agCurrentKey -AGAccountsList $agAccounts
 }
 
 function Refresh-AGAccounts {
@@ -1214,6 +1302,7 @@ function Refresh-AGAccounts {
     }
     if (!$script:AGQuotaJobs.Count -and $null -ne $agLastQueryLabel) { $agLastQueryLabel.Text = '最後查詢：無可查詢帳號' }
     if ($bad) { $agStatus.Text = "有 $bad 個 Antigravity 備份無法解密；原檔已保留。" }
+    Sync-WebDashboardAccounts
 }
 
 $title=New-Label 'Codex 帳號切換' 24 18 520 34
@@ -1343,7 +1432,7 @@ $agLog = New-Button '查看日誌 (Log)' 1114 16 158 {
 }
 $agStatus = New-Label '只切換 Antigravity 認證；保留工作區、對話及設定。' 26 430 1066 40
 $agStatus.ForeColor = [Drawing.Color]::FromArgb(45,75,90)
-$agNote = New-Label 'G：Gemini、C：Claude/GPT、A：Argon；* 為模型額度（週期未標示）。括號為重置時間／剩餘天數；未提供的額度不估算。' 26 480 1066 42
+$agNote = New-Label 'G：Gemini、C：Claude/GPT；* 為模型額度（週期未標示）。括號為重置時間／剩餘天數；未提供的額度不估算。' 26 480 1066 42
 $agNote.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 8)
 $script:Buttons=@($save,$switch,$login,$restore,$addApiKey,$delete,$billing,$refresh,$viewLog,$agSave,$agSwitch,$agRestore,$agLogin,$agDelete,$agRefresh,$agLog)
 if ($IsolatedAntigravityTestPath) {
@@ -1357,10 +1446,10 @@ $quotaTimer.Add_Tick({ Update-QuotaResults; Update-AGQuotaResults; Update-CodexB
 function Initialize-WebDashboardTab {
     $script:CurrentPage = $webTab
 
-    $webTitle = New-Label 'Codex 遠端 Web 儀表板與副機切換' 24 16 520 34
+    $webTitle = New-Label 'Codex / Antigravity 遠端 Web 儀表板與副機切換' 24 16 580 34
     $webTitle.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 16, [Drawing.FontStyle]::Bold)
 
-    $script:webStatusBadge = New-Label '狀態：[未啟動]' 560 22 530 26
+    $script:webStatusBadge = New-Label '狀態：[未啟動]' 610 22 480 26
     $script:webStatusBadge.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 10.5, [Drawing.FontStyle]::Bold)
     $script:webStatusBadge.ForeColor = [Drawing.Color]::DimGray
     $script:webStatusBadge.TextAlign = 'TopRight'
@@ -1420,17 +1509,29 @@ function Initialize-WebDashboardTab {
     $script:webStartBtn.Add_Click({
         $port = 8998
         [int]::TryParse($script:webPortBox.Text, [ref]$port) | Out-Null
-        $script:WebDashboardInstance = Start-WebDashboard -Port $port -StorePath $script:StorePath -GetAuthJsonCallback {
-            $curr = Read-Current
-            return [System.IO.File]::ReadAllText($script:AuthPath, [System.Text.Encoding]::UTF8)
-        } -GetActiveKeyCallback {
-            try { return (Read-Current).Identity.Key } catch { return '' }
+        $rHost = if ($script:webRemoteHostBox.Text.Trim()) { $script:webRemoteHostBox.Text.Trim() } else { '192.168.1.195' }
+        $rUser = if ($script:webRemoteUserBox.Text.Trim()) { $script:webRemoteUserBox.Text.Trim() } else { 'vince' }
+        $rPort = 22
+        [int]::TryParse($script:webRemotePortBox.Text, [ref]$rPort) | Out-Null
+        if ($rPort -lt 1 -or $rPort -gt 65535) { $rPort = 22 }
+        $rCodexPath = if ($script:webRemotePathBox.Text.Trim()) { $script:webRemotePathBox.Text.Trim() } else { '~/.codex/auth.json' }
+        $rAgBin = $script:webRemoteAGBinBox.Text.Trim()
+        $codexKey = ''
+        try { $codexKey = (Read-Current).Identity.Key } catch { }
+        $agKey = ''
+        try { $agKey = (Read-AGCurrent).Identity.Key } catch { }
+
+        try {
+            $script:WebDashboardInstance = Start-WebDashboard -Port $port -HostActiveKey $codexKey -AGHostActiveKey $agKey -RemoteHost $rHost -RemoteUser $rUser -RemotePort $rPort -RemoteCodexPath $rCodexPath -RemoteAGBin $rAgBin
+        } catch {
+            $script:WebDashboardInstance = $null
         }
 
-        if ($script:WebDashboardInstance.IsRunning) {
+        if ($script:WebDashboardInstance -and $script:WebDashboardInstance.IsRunning) {
             $localIp = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias 'Wi-Fi*', '以太網*', 'Ethernet*' -ErrorAction SilentlyContinue |
                 Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
                 Select-Object -First 1).IPAddress
+            if (!$localIp) { $localIp = $script:WebDashboardInstance.HostIp }
             if (!$localIp) { $localIp = 'localhost' }
             $script:webUrlLabel.Text = "連線網址：http://$localIp`:$($script:WebDashboardInstance.Port)/"
             $script:webPinDisplay.Text = $script:WebDashboardInstance.Pin
@@ -1478,62 +1579,77 @@ function Initialize-WebDashboardTab {
     $grpServer.Controls.Add($script:webOpenBrowserBtn)
 
     $lblServerHint = New-Object Windows.Forms.Label
-    $lblServerHint.Text = '提示：在副機 (CentOS 8) 終端機或同網段瀏覽器打開上方網址，輸入 6 碼 PIN 即可進行切換。'
+    $lblServerHint.Text = '提示：在 Linux 副機或同網段瀏覽器打開上方網址，輸入 6 碼 PIN 即可切換 Codex 與 Antigravity 帳號。'
     $lblServerHint.SetBounds(20, 205, 480, 56)
     $lblServerHint.ForeColor = [Drawing.Color]::DimGray
     $lblServerHint.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 8.5)
     $grpServer.Controls.Add($lblServerHint)
 
-    # === 群組 2: CentOS 8 副機連線設定 (右半部) ===
+    # === 群組 2: Linux 副機連線設定 (右半部) ===
     $grpRemote = New-Object Windows.Forms.GroupBox
-    $grpRemote.Text = 'CentOS 8 副機目標設定 (SSH 通道)'
+    $grpRemote.Text = 'Linux 副機目標設定 (SSH 通道)'
     $grpRemote.SetBounds(560, 55, 530, 275)
     $grpRemote.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 9.5)
     $webTab.Controls.Add($grpRemote)
 
     $lblHost = New-Object Windows.Forms.Label
     $lblHost.Text = '副機 IP：'
-    $lblHost.SetBounds(20, 32, 100, 24)
+    $lblHost.SetBounds(20, 30, 100, 24)
     $grpRemote.Controls.Add($lblHost)
 
     $script:webRemoteHostBox = New-Object Windows.Forms.TextBox
     $script:webRemoteHostBox.Text = '192.168.1.195'
-    $script:webRemoteHostBox.SetBounds(130, 29, 220, 26)
+    $script:webRemoteHostBox.SetBounds(130, 27, 220, 26)
+    $script:webRemoteHostBox.Add_Leave({ Sync-WebDashboardAccounts })
     $grpRemote.Controls.Add($script:webRemoteHostBox)
 
     $lblUser = New-Object Windows.Forms.Label
     $lblUser.Text = 'SSH 帳號：'
-    $lblUser.SetBounds(20, 72, 100, 24)
+    $lblUser.SetBounds(20, 66, 100, 24)
     $grpRemote.Controls.Add($lblUser)
 
     $script:webRemoteUserBox = New-Object Windows.Forms.TextBox
     $script:webRemoteUserBox.Text = 'vince'
-    $script:webRemoteUserBox.SetBounds(130, 69, 130, 26)
+    $script:webRemoteUserBox.SetBounds(130, 63, 130, 26)
+    $script:webRemoteUserBox.Add_Leave({ Sync-WebDashboardAccounts })
     $grpRemote.Controls.Add($script:webRemoteUserBox)
 
     $lblSshPort = New-Object Windows.Forms.Label
     $lblSshPort.Text = 'Port：'
-    $lblSshPort.SetBounds(275, 72, 50, 24)
+    $lblSshPort.SetBounds(275, 66, 50, 24)
     $grpRemote.Controls.Add($lblSshPort)
 
     $script:webRemotePortBox = New-Object Windows.Forms.TextBox
     $script:webRemotePortBox.Text = '22'
-    $script:webRemotePortBox.SetBounds(325, 69, 60, 26)
+    $script:webRemotePortBox.SetBounds(325, 63, 60, 26)
+    $script:webRemotePortBox.Add_Leave({ Sync-WebDashboardAccounts })
     $grpRemote.Controls.Add($script:webRemotePortBox)
 
     $lblRemotePath = New-Object Windows.Forms.Label
-    $lblRemotePath.Text = '遠端目標檔：'
-    $lblRemotePath.SetBounds(20, 112, 100, 24)
+    $lblRemotePath.Text = 'Codex 目標檔：'
+    $lblRemotePath.SetBounds(20, 102, 105, 24)
     $grpRemote.Controls.Add($lblRemotePath)
 
     $script:webRemotePathBox = New-Object Windows.Forms.TextBox
     $script:webRemotePathBox.Text = '~/.codex/auth.json'
-    $script:webRemotePathBox.SetBounds(130, 109, 320, 26)
+    $script:webRemotePathBox.SetBounds(130, 99, 360, 26)
+    $script:webRemotePathBox.Add_Leave({ Sync-WebDashboardAccounts })
     $grpRemote.Controls.Add($script:webRemotePathBox)
+
+    $lblRemoteAGBin = New-Object Windows.Forms.Label
+    $lblRemoteAGBin.Text = 'AG 執行檔：'
+    $lblRemoteAGBin.SetBounds(20, 138, 105, 24)
+    $grpRemote.Controls.Add($lblRemoteAGBin)
+
+    $script:webRemoteAGBinBox = New-Object Windows.Forms.TextBox
+    $script:webRemoteAGBinBox.Text = ''
+    $script:webRemoteAGBinBox.SetBounds(130, 135, 360, 26)
+    $script:webRemoteAGBinBox.Add_Leave({ Sync-WebDashboardAccounts })
+    $grpRemote.Controls.Add($script:webRemoteAGBinBox)
 
     $script:webTestSshBtn = New-Object Windows.Forms.Button
     $script:webTestSshBtn.Text = '測試副機 SSH 連線'
-    $script:webTestSshBtn.SetBounds(130, 150, 180, 36)
+    $script:webTestSshBtn.SetBounds(130, 174, 180, 34)
     $script:webTestSshBtn.Add_Click({
         $h = $script:webRemoteHostBox.Text.Trim()
         $u = $script:webRemoteUserBox.Text.Trim()
@@ -1543,10 +1659,10 @@ function Initialize-WebDashboardTab {
         $script:webTestSshBtn.Text = "連線測試中…"
         $form.Refresh()
         try {
-            $sshArgs = @("-p", $p, "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "StrictHostKeyChecking=accept-new", "$u@$h", "echo OK_CENTOS")
+            $sshArgs = @("-p", $p, "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "-o", "StrictHostKeyChecking=accept-new", "$u@$h", "echo OK_REMOTE")
             $proc = Start-Process -FilePath "ssh.exe" -ArgumentList $sshArgs -Wait -NoNewWindow -PassThru
             if ($proc.ExitCode -eq 0) {
-                [Windows.Forms.MessageBox]::Show("SSH 連線測試成功！`r`n`r`n目標副機：$u@$h`:$p`r`n狀態：SSH 通道就緒，可安全進行憑證派送與原子覆蓋。", "連線成功", "OK", "Information") | Out-Null
+                [Windows.Forms.MessageBox]::Show("SSH 連線測試成功！`r`n`r`n目標副機：$u@$h`:$p`r`n狀態：SSH 通道就緒，可安全進行 Codex 與 Antigravity 憑證派送。", "連線成功", "OK", "Information") | Out-Null
             } else {
                 [Windows.Forms.MessageBox]::Show("SSH 連線測試失敗 (ExitCode: $($proc.ExitCode))。`r`n請確認副機 IP、帳號及金鑰設定是否正確。", "連線失敗", "OK", "Warning") | Out-Null
             }
@@ -1560,8 +1676,8 @@ function Initialize-WebDashboardTab {
     $grpRemote.Controls.Add($script:webTestSshBtn)
 
     $lblRemoteHint = New-Object Windows.Forms.Label
-    $lblRemoteHint.Text = '【安全推送保證】憑證由主機 Windows DPAPI 解密後，經由 OpenSSH 安全傳輸，遠端目錄 700 / 檔案 600，主機暫存即時覆寫銷毀。'
-    $lblRemoteHint.SetBounds(20, 205, 490, 56)
+    $lblRemoteHint.Text = 'AG 執行檔留空自動偵測 ~/.local/bin/antigravity；Antigravity 寫入副機 GNOME Keyring (gemini:antigravity) 並校驗，暫存即時覆寫銷毀。'
+    $lblRemoteHint.SetBounds(20, 216, 490, 48)
     $lblRemoteHint.ForeColor = [Drawing.Color]::DimGray
     $lblRemoteHint.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 8.5)
     $grpRemote.Controls.Add($lblRemoteHint)
@@ -1574,19 +1690,19 @@ function Initialize-WebDashboardTab {
     $webTab.Controls.Add($grpLock)
 
     $lblLockDesc = New-Object Windows.Forms.Label
-    $lblLockDesc.Text = '為了防止主機與副機同時使用同一個 OAuth 帳號，導致 Refresh Token 在雲端互相搶佔撤銷（產生 401 錯誤），系統已啟用防衝突安全保護：'
+    $lblLockDesc.Text = '為了防止主機與副機同時使用同一個 OAuth 帳號，導致 Refresh Token 在雲端互相搶佔撤銷，系統已為 Codex 與 Antigravity 啟用獨立防衝突保護：'
     $lblLockDesc.SetBounds(20, 25, 1020, 24)
     $grpLock.Controls.Add($lblLockDesc)
 
     $script:webHostLockLabel = New-Object Windows.Forms.Label
-    $script:webHostLockLabel.Text = '[鎖定保護] 目前主機執勤帳號：正在讀取…'
+    $script:webHostLockLabel.Text = '[鎖定保護] Codex 主機執勤：正在讀取… ｜ Antigravity 主機執勤：正在讀取…'
     $script:webHostLockLabel.SetBounds(20, 56, 1020, 32)
-    $script:webHostLockLabel.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 11, [Drawing.FontStyle]::Bold)
+    $script:webHostLockLabel.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 10.5, [Drawing.FontStyle]::Bold)
     $script:webHostLockLabel.ForeColor = [Drawing.Color]::Firebrick
     $grpLock.Controls.Add($script:webHostLockLabel)
 
     $lblLockPolicy = New-Object Windows.Forms.Label
-    $lblLockPolicy.Text = "• Web 儀表板視圖：主機執勤中帳號將高亮標示「主機使用中」，切換按鈕強制反灰禁用。`r`n• 伺服器 API 防護：即使直接調用 POST /api/switch-remote，後端亦強制比對 Active Key 並回傳 403 Forbidden 拒絕。"
+    $lblLockPolicy.Text = "• Web 儀表板視圖：各分頁主機執勤中帳號將高亮標示「主機使用中」，切換按鈕強制反灰禁用。`r`n• 伺服器 API 防護：POST /api/switch-remote 依產品各自比對主機活躍 Key 並回傳 403 Forbidden，嚴禁跨產品憑證派送。"
     $lblLockPolicy.SetBounds(20, 96, 1020, 48)
     $lblLockPolicy.ForeColor = [Drawing.Color]::FromArgb(60, 75, 90)
     $grpLock.Controls.Add($lblLockPolicy)
@@ -1612,7 +1728,7 @@ try {
         foreach ($value in @('API key','USD 12.34','估 USD 87.66 (87.7%)','','已更新（估算）','2026-11-15 12:00')) { [void]$apiItem.SubItems.Add($value) }
         [void]$apiList.Items.Add($apiItem)
         $agItem = New-Object Windows.Forms.ListViewItem('account-b@example.invalid')
-        foreach ($value in @('Pro','G 86% (21:40) / C 100% (22:10) / A 僅每週','G 48% (1.1d) / C 1% (2.5d) / A 95% (6.9d)','目前','已更新','2026-09-24 12:00')) { [void]$agItem.SubItems.Add($value) }
+        foreach ($value in @('Pro','G 86% (21:40) / C 100% (22:10)','G 48% (1.1d) / C 1% (2.5d)','目前','已更新','2026-09-24 12:00')) { [void]$agItem.SubItems.Add($value) }
         $agItem.UseItemStyleForSubItems=$false
         $agItem.SubItems[2].ForeColor=Get-QuotaColor 86
         $agItem.SubItems[3].ForeColor=Get-QuotaColor 1

@@ -26,7 +26,7 @@
 6. **非同步額度查詢**：
    - Codex 分頁顯示每個已儲存帳號的方案、實際窗口週期、剩餘比例及重置倒數；連線失敗不妨礙本機切換。
    - API key 帳號可分別設定加密保存的 Admin API key、USD 每月預算及重置日期時間，非同步顯示本期已用金額與預算剩餘估算。
-   - Antigravity 分頁顯示 Gemini、Claude/GPT、Argon 三種額度及各自的重置時間；兩分頁均只顯示帳號，不重複顯示名稱。過期的存取權杖只在記憶體中刷新，不改寫登入項目或備份。
+   - Antigravity 分頁顯示 Gemini、Claude/GPT 兩種額度及各自的重置時間；兩分頁均只顯示帳號，不重複顯示名稱。過期的存取權杖只在記憶體中刷新，不改寫登入項目或備份。
 7. **雙風格介面：傳統清單 vs 冒險者公會戰情室 (Guild Cockpit View)**：
    - **傳統清單模式**：高資訊密度、經典 Windows 表格，透過下方功能按鈕執行帳號切換、新增 API key、預算設定與刪除管理。
    - **公會戰情室模式**：視覺化桌面儀表板，將各帳號具象化為英雄幹員（Codex 符文騎士、Antigravity 星軌工匠等），具備精力充沛/疲憊/竭盡等動態像素立繪。
@@ -37,11 +37,11 @@
      - 單帳號保護：當該來源帳號數 $\le 1$ 時，自動隱藏輪替操作項。
      - 嚴格來源隔離：Codex 僅在 Codex 帳號池間切換；Antigravity 僅在 Antigravity 帳號池間切換，嚴禁跨來源互換。
 
-8. **遠端 Web 儀表板與副機 (CentOS 8) 安全切換**：
+8. **遠端 Web 儀表板與 Linux 副機安全切換（支援 Codex ＆ Antigravity）**：
    - **可選啟動 Web 服務**：主機啟動後可自由選擇開啟 Web 伺服器，自訂監聽 Port（預設 8998），並自動生成隨機 6 碼動態 PIN 碼。
-   - **現代暗色戰情 Web UI**：同區網內任何瀏覽器（或副機桌面）均可開啟 Web 頁面，輸入 6 碼 PIN 解鎖遠端儀表板。
-   - **防衝突安全鎖定 (Collision Lock)**：即時識別主機使用中帳號，Web 介面標記為「主機使用中 (鎖定)」並禁用切換；API 端強制攔截，嚴防主副機搶佔同一個 Refresh Token 造成 401 撤銷。
-   - **OpenSSH 安全通道派送**：副機端（CentOS 8: 192.168.1.195）零安裝、免常駐服務；主機經由 SSH/SCP 將目標憑證原子覆蓋至副機 `~/.codex/auth.json` 並設為 `chmod 600`。
+   - **雙產品暗色戰情 Web UI**：同區網內任何瀏覽器（或副機桌面）均可開啟 Web 頁面，輸入 6 碼 PIN 解鎖儀表板，並於頂部切換 **Codex** 與 **Antigravity** 分頁。
+   - **獨立防衝突安全鎖定 (Collision Lock)**：分別即時識別 Codex 與 Antigravity 主機執勤帳號；Web 介面標記為「主機使用中 (鎖定)」並禁用切換；API 端各自比對活躍 Key 並嚴格隔離憑證池，防範 Token 競態撤銷與跨產品派送。
+   - **OpenSSH 安全通道派送**：副機端（預設 `192.168.1.195`）零安裝、免常駐服務；Codex 經由 SSH/SCP 原子覆蓋副機 `~/.codex/auth.json`（`chmod 600`），Antigravity 則先行檢查 GNOME Keyring 解鎖狀態與 IDE/CLI 互斥，精準停止副機 Antigravity Desktop 後透過 `secret-tool` 寫入 GNOME Keyring（`gemini:antigravity`）並進行讀回驗證，若存在既有 `~/.gemini/jetski-standalone-oauth-token` 則一併原子同步，最後自動偵測 X11 環境重啟桌面端。
 
 ---
 
@@ -91,12 +91,12 @@
 3. 安裝完成後將自動在**桌面**與**開始功能表**建立「Codex 與 Antigravity 帳號切換」捷徑。
 
 ### 方式二：綠色免安裝版
-1. 解壓縮 `CodexAccountSwitcher-v1.3.2-Portable.zip` 至任意資料夾（或直接使用複製後的 `src\` 目錄）。
+1. 解壓縮 `CodexAccountSwitcher-v1.4.0-Portable.zip` 至任意資料夾（或直接使用複製後的 `src\` 目錄）。
 2. 直接點擊 `CodexAccountSwitcher.exe` 即可立即啟動；若需建立捷徑與完整安裝，建議改用「方式一」GUI 安裝程式。
 
 ### 方式三：從原始碼直接執行或本機建置發行包
 1. **直接執行**：複製專案後直接開啟 `src\CodexAccountSwitcher.exe`。
-2. **本機建置 `dist\`**：執行建置腳本，會在 `dist\` 產出 `Setup-CodexAntigravitySwitcher.exe`、`CodexAccountSwitcher-v1.3.2-Portable.zip` 與 `SHA256SUMS.txt`：
+2. **本機建置 `dist\`**：執行建置腳本，會在 `dist\` 產出 `Setup-CodexAntigravitySwitcher.exe`、`CodexAccountSwitcher-v1.4.0-Portable.zip` 與 `SHA256SUMS.txt`：
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
    ```
@@ -188,9 +188,9 @@ Codex 傳統介面分成上下兩個獨立表格：**訂閱帳號**顯示「5 �
 
 登入資料同時支援舊版 `id_token` 與本機 Antigravity 2.28.2 觀察到的 `id_token_email` 格式；兩者沿用相同的電子郵件帳號識別，既有加密備份仍可使用。若舊版切換器顯示「登入資料格式不支援或已損壞」，請更新切換器後重新開啟。
 
-Antigravity 分頁以 `G` 表示 Gemini、`C` 表示 Claude/GPT、`A` 表示 Argon，三組額度分開計算。五小時／模型欄顯示 `比例 (重置時間)`，每週欄依 Codex 相同規則顯示重置時間或剩餘天數；滑鼠停留可查看完整本地時間。摘要優先；缺少摘要時取該組模型的最低剩餘比例，並使用同一模型的重置時間，以 `G*`、`C*`、`A*` 標示來源。模型回應未標明週期，不宣稱為固定五小時額度，也不推算每週額度。Argon 摘要使用 `gemini-argon-wtu-weekly`，屬獨立每週額度，顯示於每週欄；五小時欄標示「A 僅每週」，不把同一週額度再當成五小時額度。缺漏顯示「未提供」，查詢狀態為「已更新／部分額度」；各組保留每週歸零保護。倒數為查詢時快照，重新整理可更新。
+Antigravity 分頁以 `G` 表示 Gemini、`C` 表示 Claude/GPT，兩組額度分開計算（已停用 Argon 額度獲取與顯示）。五小時／模型欄顯示 `比例 (重置時間)`，每週欄依 Codex 相同規則顯示重置時間或剩餘天數；滑鼠停留可查看完整本地時間。摘要優先；缺少摘要時取該組模型的最低剩餘比例，並使用同一模型的重置時間，以 `G*`、`C*` 標示來源。模型回應未標明週期，不宣稱為固定五小時額度，也不推算每週額度。缺漏顯示「未提供」，查詢狀態為「已更新／部分額度」；各組保留每週歸零保護。倒數為查詢時快照，重新整理可更新。
 
-額度直接使用帳號的存取權杖向 Google `daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary` 查詢；方案使用 `loadCodeAssist`。請求的 `User-Agent` 使用桌面版 `hub` 識別，帶入已安裝 `Antigravity.exe` 的檔案版本及 Windows 架構（`antigravity/hub/<版本> windows/<架構>`）；本機對照實查確認，缺少 `hub` 會使服務省略 Argon。每次額外呼叫同一主機的 `fetchAvailableModels` 以偵測 Argon；即使 Gemini／Claude 摘要完整也不略過。Argon 模型與一般 Gemini 隔離，只採明確回傳且介於 0 至 1 的 `quotaInfo.remainingFraction` 與對應 `resetTime`，不將缺漏資料補為 100%。過期時使用備份內的刷新權杖與已安裝 Antigravity 程式中的 OAuth 用戶端設定，在記憶體中取得新存取權杖。此流程不需 CLI，也不修改備份或目前登入。這些是 Antigravity 內部端點與程式設定，版本更新後可能改變；查詢失敗會顯示狀態，不影響切換。四個真實備份帳號已驗證 Gemini 與 Claude/GPT 的五小時及每週額度；改用 `hub` 識別後，其中三個帳號已取得真實 Argon 每週比例及重置時間，另一帳號未回傳。兩個真實帳號也已驗證免瀏覽器重登切換與引導登入，工作區及對話仍保留。
+額度直接使用帳號的存取權杖向 Google `daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary` 查詢；方案使用 `loadCodeAssist`。請求的 `User-Agent` 帶入已安裝 `Antigravity.exe` 的檔案版本及 Windows 架構（`antigravity/hub/<版本> windows/<架構>`）。僅當摘要缺少 Gemini 或 Claude/GPT 主要額度時，才額外呼叫同一主機的 `fetchAvailableModels` 補充模型額度；忽略 Argon 模型並只採明確回傳且介於 0 至 1 的 `quotaInfo.remainingFraction` 與對應 `resetTime`，不將缺漏資料補為 100%。過期時使用備份內的刷新權杖與已安裝 Antigravity 程式中的 OAuth 用戶端設定，在記憶體中取得新存取權杖。此流程不需 CLI，也不修改備份或目前登入。這些是 Antigravity 內部端點與程式設定，版本更新後可能改變；查詢失敗會顯示狀態，不影響切換。兩個真實帳號已驗證免瀏覽器重登切換與引導登入，工作區及對話仍保留。
 
 新版首次啟動會驗證 `%LOCALAPPDATA%\CodexAccountSwitcher` 的舊版 Codex 加密備份，將尚未存在的帳號複製到 `%LOCALAPPDATA%\CodexAntigravitySwitcher`。舊版原件保留；若新版已有同一帳號的備份，不覆寫新版資料。桌面與開始功能表捷徑優先使用內附的 `app.ico` 金鑰匙圖示，找不到時才退回系統 `shell32.dll,44` 金鑰圖示。
 
@@ -214,13 +214,14 @@ Antigravity 分頁以 `G` 表示 Gemini、`C` 表示 Claude/GPT、`A` 表示 Arg
    - 設定監聽 Port（預設 `8998`），點擊「**▶ 啟動服務**」。
    - 工具會自動生成一組 6 碼隨機動態驗證碼（例如 `839201`），並顯示服務網址（例如 `http://192.168.1.168:8998`）。
 2. **副機 SSH 連線設定**：
-   - 預設目標副機為 `192.168.1.195`、SSH 帳號 `vince`、連接埠 `22`、目標路徑 `~/.codex/auth.json`。
+   - 預設目標副機為 `192.168.1.195`、SSH 帳號 `vince`、連接埠 `22`、Codex 目標路徑 `~/.codex/auth.json`；**AG 執行檔**留空時將自動偵測副機的 `~/.local/bin/antigravity` 等常見路徑。
    - 點擊「**測試副機 SSH 連線**」可即時驗證免密碼金鑰通道是否就緒。
 3. **遠端瀏覽器切換操作**：
-   - 在 CentOS 8 或同網段任意裝置的瀏覽器開啟 `http://192.168.1.168:8998`。
-   - 輸入主機顯示的 6 碼 PIN 解鎖戰情儀表板。
-   - **防衝突保護**：正在主機執勤中的帳號會自動顯示 `🔒 主機使用中（鎖定保護，禁止副機切換）`，切換按鈕反灰顯示「已在主機執勤」並禁止點擊。
-   - 點選其他任一非主機使用中帳號的「🚀 切換至 CentOS 副機」，主機即刻經由 SSH 安全通道先結束副機既有 Codex Desktop 程序、將解密後之 `auth.json` 原子覆蓋至副機（目錄 `700`／檔案 `600`），並自動重新喚起副機 Codex Desktop。
+   - 在 Linux 副機或同網段任意裝置的瀏覽器開啟 `http://192.168.1.168:8998`。
+   - 輸入主機顯示的 6 碼 PIN 解鎖戰情儀表板，並在上方選擇 **Codex** 或 **Antigravity** 分頁。
+   - **獨立防衝突保護**：主機當下執勤中的 Codex 與 Antigravity 帳號會在各自頁面顯示 `🔒 主機使用中（鎖定保護，禁止副機切換）`，切換按鈕反灰並於後端回傳 `403` 攔截。
+   - **Codex 遠端切換**：點選其他帳號的「🚀 切換至 Linux 副機」，主機經由 SSH 安全通道結束副機 Codex Desktop、將解密後之 `auth.json` 原子覆蓋至副機（目錄 `700`／檔案 `600`）並重啟 Codex Desktop。
+   - **Antigravity 遠端切換**：點選其他 Antigravity 帳號的「🚀 切換至 Linux 副機」，主機透過 SSH 前置確認副機 GNOME Keyring 已解鎖（未解鎖時明確報錯中止，不靜默降級明文檔）且無其他 `agy`／`antigravity-ide` 執行後，精準終止副機 Antigravity Desktop 與所屬 `language_server`，將憑證寫入 GNOME Keyring（`service=gemini`、`username=antigravity`）並進行讀回與結構驗證（失敗自動回滾原憑證），若 `~/.gemini/jetski-standalone-oauth-token` 已存在則同步原子覆蓋（`600`），最後依 X11/D-Bus 環境重啟副機 Antigravity Desktop。所有主機與副機暫存檔於完成或異常時皆覆寫歸零並刪除。
 
 ---
 

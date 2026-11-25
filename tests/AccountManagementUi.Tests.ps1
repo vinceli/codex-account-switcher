@@ -32,6 +32,7 @@ function Start-QuotaQuery([byte[]]$Bytes, [string]$Key) {
 }
 function Switch-Account([string]$Path) { $script:SwitchedPath=$Path }
 function Confirm-AccountDeletion([string]$Path) { $script:DeletedPath=$Path }
+function Read-AGCurrent { throw 'no-ag-in-ui-test' }
 function Start-CodexBillingPage($Job, [string]$Page) {
     $json=@{ object='page'; has_more=$false; data=@(@{ start_time=$Job.Period.Start.ToUnixTimeSeconds(); end_time=$Job.QueriedAt.ToUnixTimeSeconds()
         results=@(@{ object='organization.costs.result'; api_key_id='key_ui'; amount=@{ currency='usd'; value=7.25 } }) }) } | ConvertTo-Json -Depth 8 -Compress
@@ -122,6 +123,13 @@ try {
     $form.Show()
     [Windows.Forms.Application]::DoEvents()
     Check ($codexTab.Controls.Contains($addApiKey) -and $codexTab.Controls.Contains($delete) -and $agTab.Controls.Contains($agDelete)) '兩產品顯示管理按鈕'
+    Check ($null -ne $script:webRemoteAGBinBox -and $null -ne $script:webHostLockLabel -and $null -ne $script:webStartBtn) '遠端副機分頁關鍵控制項已建立'
+    $grpRemote = $script:webRemoteAGBinBox.Parent
+    Check ($script:webRemoteHostBox.Bottom -le $script:webRemoteUserBox.Top -and
+           $script:webRemoteUserBox.Bottom -le $script:webRemotePathBox.Top -and
+           $script:webRemotePathBox.Bottom -le $script:webRemoteAGBinBox.Top -and
+           $script:webRemoteAGBinBox.Bottom -le $script:webTestSshBtn.Top -and
+           $script:webTestSshBtn.Bottom -le $grpRemote.ClientSize.Height) '遠端副機設定控制項垂直排列且不重疊'
     Check ($addApiKey.Right -le $delete.Left -and $delete.Right -le $refresh.Left) 'Codex 新增與刪除按鈕不重疊'
     Check ($list.Bottom -le $apiTitle.Top -and $apiList.Bottom -le $switch.Top) '兩個獨立表格及操作列不重疊'
     Check ($list.Columns[2].Text -eq '5 小時用量／重置' -and $list.Columns[3].Text -eq '週用量／重置') '訂閱表格保留五小時與週額度標題'

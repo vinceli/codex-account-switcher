@@ -138,7 +138,7 @@ namespace CodexAccountSwitcherInstaller
                     if (key != null)
                     {
                         key.SetValue("DisplayName", "Codex 與 Antigravity 帳號切換工具");
-                        key.SetValue("DisplayVersion", "1.3.2");
+                        key.SetValue("DisplayVersion", "1.4.0");
                         key.SetValue("Publisher", "Codex Tools");
                         key.SetValue("InstallLocation", destDir);
                         key.SetValue("UninstallString", "\"" + Path.Combine(destDir, "Uninstall.bat") + "\"");
@@ -199,7 +199,7 @@ namespace CodexAccountSwitcherInstaller
 
             Label lblTitle = new Label
             {
-                Text = "安裝 Codex 與 Antigravity 帳號切換工具 (v1.2.0)",
+                Text = "安裝 Codex 與 Antigravity 帳號切換工具 (v1.4.0)",
                 Font = new Font("Microsoft JhengHei UI", 12F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 41, 59),
                 Location = new Point(20, 15),

@@ -55,8 +55,23 @@ function Start-QuotaQuery([byte[]]$Bytes, [string]$Key) {
 function Start-AGQuotaQuery([byte[]]$Bytes, [string]$Key) {
     $script:AGRequests += [pscustomobject]@{ Bytes=$Bytes; Key=$Key }
 }
-function Update-WebDashboardState([string]$HostActiveKey, [string]$RemoteHost, [string]$RemoteUser, [object[]]$AccountsList) {
-    $script:WebSnapshot = [pscustomobject]@{ HostKey=$HostActiveKey; Accounts=$AccountsList }
+function Update-WebDashboardState(
+    [string]$HostActiveKey,
+    [string]$RemoteHost,
+    [string]$RemoteUser,
+    [int]$RemotePort,
+    [string]$RemoteCodexPath,
+    [string]$RemoteAGBin,
+    [object[]]$AccountsList,
+    [string]$AGHostActiveKey,
+    [object[]]$AGAccountsList
+) {
+    $script:WebSnapshot = [pscustomobject]@{
+        HostKey = $HostActiveKey
+        Accounts = $AccountsList
+        AGHostKey = $AGHostActiveKey
+        AGAccounts = $AGAccountsList
+    }
 }
 
 $list = New-Object Windows.Forms.ListView
@@ -143,6 +158,7 @@ try {
     Refresh-AGAccounts
     Check ($agList.Items[0].Text -eq (Get-AGIdentity $agLatest).Email -and $agList.Items[0].SubItems.Count -eq 7) 'Antigravity 清單只顯示帳號，不重複顯示備份名稱'
     Check ($agList.Items.Count -eq 1 -and $script:AGRequests.Count -eq 1 -and $agList.Items[0].SubItems[4].Text -eq '目前') 'Antigravity 清單、額度與目前帳號一致'
+    Check ($script:WebSnapshot.AGAccounts.Count -eq 1 -and $script:WebSnapshot.AGHostKey -eq $script:FakeAGCurrent.Identity.Key -and $script:WebSnapshot.AGAccounts[0].Key -eq $script:WebSnapshot.AGHostKey) 'Refresh-AGAccounts 同步 Antigravity 清單與主機鎖定至 Web'
     Backup-AGCurrent $script:FakeAGCurrent ''
     Save-AGBackup $script:FakeAGCurrent 'AG 更新' ''
     Check ((@(Get-AccountBackups -Antigravity)).Count -eq 1 -and (Get-AccountBackups -Antigravity).Name -eq 'AG 更新') 'Antigravity 儲存只更新唯一帳號'
@@ -243,6 +259,7 @@ try {
     Check ([Convert]::ToBase64String($script:FakeAGCurrent.Entry.Blob) -eq $agBefore) 'Antigravity 刪除不變更目前登入認證'
     Refresh-AGAccounts
     Check ($agList.Items.Count -eq 0) '刪除最後一筆 Antigravity 帳號後清單為空'
+    Check ($script:WebSnapshot.AGAccounts.Count -eq 0) '刪除最後一筆 Antigravity 帳號後同步清空 Web AG 清單'
     Save-AGBackup $script:FakeAGCurrent '明確重新儲存 AG' ''
     Check (@(Get-AccountBackups -Antigravity).Count -eq 1) 'Antigravity 刪除後可明確重新儲存'
     'PASS: 帳號唯一識別、API key 加密儲存與雙向切換、額度隔離、Codex／Antigravity 刪除、重複備份清除、刪除防復活及 Web 同步。未讀寫真實憑證。'

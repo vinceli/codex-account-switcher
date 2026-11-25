@@ -57,6 +57,40 @@ namespace AntigravitySwitcher {
             return product + platform;
         }
 
+        private static bool HasPrimaryQuotas(string json) {
+            try {
+                var root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
+                var buckets = new List<object>();
+                object value;
+                if (root.TryGetValue("buckets", out value) && value is System.Collections.IEnumerable)
+                    foreach (var bucket in (System.Collections.IEnumerable)value) buckets.Add(bucket);
+                if (root.TryGetValue("groups", out value) && value is System.Collections.IEnumerable) {
+                    foreach (var entry in (System.Collections.IEnumerable)value) {
+                        var group = entry as Dictionary<string, object>;
+                        if (group != null && group.TryGetValue("buckets", out value) && value is System.Collections.IEnumerable)
+                            foreach (var bucket in (System.Collections.IEnumerable)value) buckets.Add(bucket);
+                    }
+                }
+                bool hasGemini = false, hasThirdParty = false;
+                foreach (var entry in buckets) {
+                    var bucket = entry as Dictionary<string, object>;
+                    object id, fraction, disabled;
+                    if (bucket == null || !bucket.TryGetValue("bucketId", out id) ||
+                        !bucket.TryGetValue("remainingFraction", out fraction) || fraction == null ||
+                        (bucket.TryGetValue("disabled", out disabled) && disabled is bool && (bool)disabled)) continue;
+                    string bucketId = id as string;
+                    if (bucketId != "gemini-5h" && bucketId != "3p-5h") continue;
+                    double remaining = Convert.ToDouble(fraction, System.Globalization.CultureInfo.InvariantCulture);
+                    if (remaining >= 0 && remaining <= 1) {
+                        if (bucketId == "gemini-5h") hasGemini = true;
+                        else hasThirdParty = true;
+                    }
+                }
+                return hasGemini && hasThirdParty;
+            } catch { }
+            return false;
+        }
+
         private static string InstalledClientSecret(string binaryPath) {
             if (!File.Exists(binaryPath)) return null;
             string found = null;
@@ -105,24 +139,26 @@ namespace AntigravitySwitcher {
                                     }
                                 } catch (HttpRequestException) { }
                                   catch (OperationCanceledException) { }
-                                try {
-                                    var body = "{}";
-                                    if (!string.IsNullOrEmpty(result.PlanJson)) {
-                                        try {
-                                            var plan = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(result.PlanJson);
-                                            object project;
-                                            if (plan.TryGetValue("cloudaicompanionProject", out project) && project is string && !string.IsNullOrEmpty((string)project))
-                                                body = new JavaScriptSerializer().Serialize(new { project = (string)project });
-                                        } catch { }
-                                    }
-                                    using (var modelRequest = Request(ModelsUrl, token, body, userAgent))
-                                    using (var modelResponse = await client.SendAsync(modelRequest, cancellation).ConfigureAwait(false)) {
-                                        result.ModelsStatus = "HTTP " + (int)modelResponse.StatusCode;
-                                        if (modelResponse.IsSuccessStatusCode)
-                                            result.ModelsJson = await modelResponse.Content.ReadAsStringAsync().ConfigureAwait(false);
-                                    }
-                                } catch (HttpRequestException) { result.ModelsStatus = "NetworkError"; }
-                                  catch (OperationCanceledException) { result.ModelsStatus = cancellation.IsCancellationRequested ? "Canceled" : "Timeout"; }
+                                if (!HasPrimaryQuotas(result.Json)) {
+                                    try {
+                                        var body = "{}";
+                                        if (!string.IsNullOrEmpty(result.PlanJson)) {
+                                            try {
+                                                var plan = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(result.PlanJson);
+                                                object project;
+                                                if (plan.TryGetValue("cloudaicompanionProject", out project) && project is string && !string.IsNullOrEmpty((string)project))
+                                                    body = new JavaScriptSerializer().Serialize(new { project = (string)project });
+                                            } catch { }
+                                        }
+                                        using (var modelRequest = Request(ModelsUrl, token, body, userAgent))
+                                        using (var modelResponse = await client.SendAsync(modelRequest, cancellation).ConfigureAwait(false)) {
+                                            result.ModelsStatus = "HTTP " + (int)modelResponse.StatusCode;
+                                            if (modelResponse.IsSuccessStatusCode)
+                                                result.ModelsJson = await modelResponse.Content.ReadAsStringAsync().ConfigureAwait(false);
+                                        }
+                                    } catch (HttpRequestException) { result.ModelsStatus = "NetworkError"; }
+                                      catch (OperationCanceledException) { result.ModelsStatus = cancellation.IsCancellationRequested ? "Canceled" : "Timeout"; }
+                                }
                                 return result;
                             }
                             if (code != 401 || attempt > 0) return new QuotaReply { Status = "HTTP " + code };
@@ -183,16 +219,16 @@ function ConvertFrom-AGQuotaReply($Reply) {
         $data = $Reply.Json | ConvertFrom-Json
         $buckets = @{}
         foreach ($bucket in (@($data.buckets) + @(foreach ($group in @($data.groups)) { $group.buckets }))) {
-            $bucketId = if ($bucket.bucketId -eq 'gemini-argon-wtu-weekly') { 'argon-weekly' } else { [string]$bucket.bucketId }
+            $bucketId = [string]$bucket.bucketId
             $fraction = 0.0
-            if ($bucketId -in @('gemini-5h','gemini-weekly','3p-5h','3p-weekly','argon-5h','argon-weekly') -and !$bucket.disabled -and
+            if ($bucketId -in @('gemini-5h','gemini-weekly','3p-5h','3p-weekly') -and !$bucket.disabled -and
                 $null -ne $bucket.remainingFraction -and
                 [double]::TryParse([string]$bucket.remainingFraction, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$fraction) -and
                 ![double]::IsNaN($fraction) -and $fraction -ge 0 -and $fraction -le 1) {
                 $buckets[$bucketId] = [pscustomobject]@{ Fraction=$fraction; Reset=[string]$bucket.resetTime }
             }
         }
-        $modelQuotas = @{ G=@(); C=@(); A=@() }
+        $modelQuotas = @{ G=@(); C=@() }
         if ($Reply.ModelsJson) {
             try {
                 $models = $Reply.ModelsJson | ConvertFrom-Json
@@ -200,8 +236,8 @@ function ConvertFrom-AGQuotaReply($Reply) {
                 $modelIds = @($modelIds | Where-Object { $_ } | Select-Object -Unique)
                 foreach ($property in $models.models.PSObject.Properties) {
                     if ($property.Value.disabled -or $property.Name -match '[-_]disabled$') { continue }
-                    $code = if ($property.Name -match '(^|-)argon($|-)' -or $property.Value.displayName -match '\bArgon\b') { 'A' }
-                            elseif ($property.Name -match '^gemini-' -and $property.Name -notmatch 'image' -and
+                    if ($property.Name -match '(^|-)argon($|-)' -or $property.Value.displayName -match '\bArgon\b') { continue }
+                    $code = if ($property.Name -match '^gemini-' -and $property.Name -notmatch 'image' -and
                                 (($modelIds.Count -and $property.Name -in $modelIds) -or (!$modelIds.Count -and $property.Value.displayName))) { 'G' }
                             elseif ($property.Name -match '^(claude-|gpt-)') { 'C' }
                             else { continue }
@@ -215,17 +251,16 @@ function ConvertFrom-AGQuotaReply($Reply) {
                         Fraction=$fraction; Reset=[string]$info.resetTime
                     }
                 }
-            } catch { $modelQuotas = @{ G=@(); C=@(); A=@() } }
+            } catch { $modelQuotas = @{ G=@(); C=@() } }
         }
-        if (!$buckets.Count -and !($modelQuotas.G.Count + $modelQuotas.C.Count + $modelQuotas.A.Count)) { throw 'schema' }
+        if (!$buckets.Count -and !($modelQuotas.G.Count + $modelQuotas.C.Count)) { throw 'schema' }
         $lines = @('查詢時間：' + $Reply.ReceivedAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss'))
         $primaryTexts = @(); $weeklyTexts = @(); $primaryRemaining = @(); $weeklyRemaining = @()
-        foreach ($spec in @(@('G','Gemini','gemini'),@('C','Claude/GPT','3p'),@('A','Argon','argon'))) {
+        foreach ($spec in @(@('G','Gemini','gemini'),@('C','Claude/GPT','3p'))) {
             $code = $spec[0]; $label = $spec[1]; $prefix = $spec[2]
             $primaryQuota = $buckets[$prefix + '-5h']
             $weeklyQuota = $buckets[$prefix + '-weekly']
-            $weeklyOnly = $code -eq 'A' -and $weeklyQuota -and !$primaryQuota
-            $fromModel = !$primaryQuota -and !$weeklyOnly -and $modelQuotas[$code].Count -gt 0
+            $fromModel = !$primaryQuota -and $modelQuotas[$code].Count -gt 0
             if ($fromModel) {
                 $primaryQuota = $modelQuotas[$code] | Sort-Object Fraction, @{ Expression='Reset'; Descending=$true } | Select-Object -First 1
                 $lines += "${code}*：${label} 模型額度，回應未標示週期；採最低剩餘比例，重置時間對應該模型。"
@@ -248,11 +283,11 @@ function ConvertFrom-AGQuotaReply($Reply) {
                 $period = if ($isWeekly) { '每週' } elseif ($fromModel) { '模型額度' } else { '五小時' }
                 $lines += "${label} ${period}：$($display.Detail)"
             }
-            if (!$weeklyOnly -and $weeklyQuota -and $weeklyQuota.Fraction -le 0) {
+            if ($weeklyQuota -and $weeklyQuota.Fraction -le 0) {
                 $formatted[0].Remaining = 0
                 $formatted[0].Text = '0% (週額度耗盡)'
             }
-            $primaryTexts += if ($weeklyOnly) { $code + ' 僅每週' } else { $code + $(if ($fromModel) { '* ' } else { ' ' }) + $formatted[0].Text }
+            $primaryTexts += $code + $(if ($fromModel) { '* ' } else { ' ' }) + $formatted[0].Text
             $weeklyTexts += $code + ' ' + $formatted[1].Text
             if ($null -ne $formatted[0].Remaining) { $primaryRemaining += $formatted[0].Remaining }
             if ($null -ne $formatted[1].Remaining) { $weeklyRemaining += $formatted[1].Remaining }
@@ -280,7 +315,7 @@ function ConvertFrom-AGQuotaReply($Reply) {
                 }
             } catch { }
         }
-        $complete = @('gemini-5h','gemini-weekly','3p-5h','3p-weekly','argon-weekly' | Where-Object { !$buckets.ContainsKey($_) }).Count -eq 0
+        $complete = @('gemini-5h','gemini-weekly','3p-5h','3p-weekly' | Where-Object { !$buckets.ContainsKey($_) }).Count -eq 0
         $result.Status = if ($complete) { '已更新' } else { '已更新／部分額度' }
         $result.Detail = $lines -join "`r`n"
     } catch { $result.Status='格式不支援'; $result.Detail='服務回傳格式無法辨識。' }
@@ -333,11 +368,15 @@ function Update-AGQuotaResults {
             $script:AGQuotaJobs = @($script:AGQuotaJobs | Where-Object { $_ -ne $job })
         }
     }
-    if ($script:AGQuotaQueryStarted -and !$script:AGQuotaJobs.Count) {
+    $finishedAll = ($script:AGQuotaQueryStarted -and !$script:AGQuotaJobs.Count)
+    if ($finishedAll) {
         $agLastQueryLabel.Text = '最後查詢：' + (Get-Date).ToString('HH:mm:ss')
         $script:AGQuotaQueryStarted = $false
     }
-    if ($hasUpdates -and (Get-Command 'Update-GuildView' -ErrorAction SilentlyContinue)) { Update-GuildView }
+    if ($hasUpdates -or $finishedAll) {
+        if (Get-Command 'Sync-WebDashboardAccounts' -ErrorAction SilentlyContinue) { Sync-WebDashboardAccounts }
+        if ($hasUpdates -and (Get-Command 'Update-GuildView' -ErrorAction SilentlyContinue)) { Update-GuildView }
+    }
 }
 
 function Invoke-AGQuotaSelfTest {
@@ -354,7 +393,7 @@ function Invoke-AGQuotaSelfTest {
     ) } | ConvertTo-Json -Depth 6 -Compress
     $reply = [pscustomobject]@{ Status='OK'; Json=$groups; PlanJson='{"paidTier":{"id":"g1-pro-tier"}}'; ReceivedAt=[DateTimeOffset]::UtcNow }
     $quota = ConvertFrom-AGQuotaReply $reply
-    Check-Quota ($quota.Plan -eq 'Pro' -and $quota.FiveHour -match '^G 86.4% \(' -and $quota.FiveHour -match ' / C 100% \(' -and $quota.FiveHour -match ' / A 未提供$' -and $quota.Weekly -match '^G 48.3% \(' -and $quota.Weekly -match ' / C 1.3% \(' -and $quota.Status -eq '已更新／部分額度') '三模型組顯示、缺漏 Argon 及雙視窗重置資訊'
+    Check-Quota ($quota.Plan -eq 'Pro' -and $quota.FiveHour -match '^G 86.4% \(' -and $quota.FiveHour -match ' / C 100% \(' -and $quota.FiveHour -notmatch ' / A' -and $quota.Weekly -match '^G 48.3% \(' -and $quota.Weekly -match ' / C 1.3% \(' -and $quota.Status -eq '已更新') '雙模型組顯示及雙視窗重置資訊'
     Check-Quota ($quota.Detail -match 'Gemini 五小時' -and $quota.Detail -match 'Claude/GPT 每週') '重置資訊提示'
     Check-Quota ((ConvertFrom-AGQuotaReply ([pscustomobject]@{ Status='Refresh HTTP 400' })).Status -eq '需重新授權') '過期憑證狀態'
     Check-Quota ((ConvertFrom-AGQuotaReply ([pscustomobject]@{ Status='OK'; Json='{}'; ReceivedAt=[DateTimeOffset]::UtcNow })).Status -eq '格式不支援') '拒絕缺少額度的回應'

@@ -127,6 +127,130 @@ try {
     $emptyAccounts = Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/api/accounts" -Headers @{'X-Session-Token'=$token} -UseBasicParsing
     Check ($emptyAccounts.Content -eq '[]') 'Web API 同步回傳空清單'
 
+    Write-Host "--- 測試 8: /api/status 雙產品中繼資料與防衝突欄位 ---" -ForegroundColor Cyan
+    Check ($homePage.Content.Contains('Antigravity')) '首頁包含 Antigravity 分頁介面'
+    $agHostKey = 'AG_HOST_ACTIVE_KEY'
+    $agStandbyKey = 'AG_STANDBY_KEY'
+    $agActiveJson = '{"auth_method":"consumer","id_token_email":"ag-active@example.invalid","token":{"access_token":"ag-a","refresh_token":"ag-ref-a"}}'
+    $agStandbyJson = '{"auth_method":"consumer","id_token_email":"ag-standby@example.invalid","token":{"access_token":"ag-b","refresh_token":"ag-ref-b"}}'
+    $agMockList = @(
+        [pscustomobject]@{
+            Key = $agHostKey
+            Name = 'ag-active@example.invalid'
+            Email = 'ag-active@example.invalid'
+            Plan = 'Pro'
+            Primary = 'G 86% (21:40) / C 100% (22:10)'
+            Secondary = 'G 48% (1.1d) / C 80% (2.5d)'
+            PrimaryRemaining = 86
+            SecondaryRemaining = 48
+            Status = '已更新'
+            Detail = '詳細額度資訊'
+            Saved = '2026-11-24 10:00'
+            Bytes = [Text.Encoding]::UTF8.GetBytes($agActiveJson)
+        },
+        [pscustomobject]@{
+            Key = $agStandbyKey
+            Name = 'ag-standby@example.invalid'
+            Email = 'ag-standby@example.invalid'
+            Plan = 'Plus'
+            Primary = 'G 95% (22:00) / C 90% (22:00)'
+            Secondary = 'G 88% (5.0d) / C 92% (5.0d)'
+            PrimaryRemaining = 90
+            SecondaryRemaining = 88
+            Status = '已更新'
+            Detail = '備用帳號額度'
+            Saved = '2026-11-24 09:30'
+            Bytes = [Text.Encoding]::UTF8.GetBytes($agStandbyJson)
+        }
+    )
+    Update-WebDashboardState -HostActiveKey $hostKey -AGHostActiveKey $agHostKey -RemotePort 22 -RemoteAGBin '~/.local/bin/antigravity' -AccountsList $mockList -AGAccountsList $agMockList
+    $status2 = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/status" -Method Get -Headers @{'X-Session-Token'=$token}
+    Check ($status2.antigravity_host_active_key -eq $agHostKey) '/api/status 包含 antigravity_host_active_key'
+    Check ($status2.codex_host_active_key -eq $hostKey -and $status2.host_active_key -eq $hostKey) '/api/status 保留 codex_host_active_key 與 host_active_key'
+    Check ($status2.remote_port -eq 22 -and $status2.remote_ag_bin -eq '~/.local/bin/antigravity') '/api/status 包含 remote_port 與 remote_ag_bin'
+    Check (($status2.products -contains 'codex') -and ($status2.products -contains 'antigravity')) '/api/status products 包含雙產品'
+
+    Write-Host "--- 測試 9: Antigravity 清單與獨立鎖定狀態 ---" -ForegroundColor Cyan
+    $codexDefaultAccounts = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/accounts" -Headers @{'X-Session-Token'=$token}
+    $codexExplicitAccounts = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/accounts?product=codex" -Headers @{'X-Session-Token'=$token}
+    $agAccounts = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/accounts?product=antigravity" -Headers @{'X-Session-Token'=$token}
+    Check ($codexDefaultAccounts.Count -eq 2 -and $codexExplicitAccounts.Count -eq 2) 'Codex 預設與顯式查詢皆回傳 Codex 清單'
+    Check ($agAccounts.Count -eq 2 -and $agAccounts[0].product -eq 'antigravity') 'Antigravity 清單回傳 2 筆並標記 product'
+    $agActiveItem = $agAccounts | Where-Object { $_.key -eq $agHostKey }
+    $agStandbyItem = $agAccounts | Where-Object { $_.key -eq $agStandbyKey }
+    Check ($agActiveItem.is_host_active -eq $true -and $agActiveItem.locked -eq $true) 'Antigravity 主機執勤帳號標記鎖定'
+    Check ($agStandbyItem.is_host_active -eq $false -and $agStandbyItem.locked -eq $false) 'Antigravity 非主機帳號未鎖定'
+
+    Write-Host "--- 測試 10: Antigravity 防衝突鎖定與跨產品隔離 ---" -ForegroundColor Cyan
+    $agCollisionBlocked = $false
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/switch-remote" -Method Post -Headers @{'X-Session-Token'=$token} -Body (@{product='antigravity'; target_key=$agHostKey} | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+    } catch {
+        $agCollisionBlocked = ($_.Exception.Response.StatusCode.value__ -eq 403)
+    }
+    Check $agCollisionBlocked 'Antigravity 主機執勤帳號在副機切換時回傳 403 Forbidden'
+
+    $crossAgBlocked = $false
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/switch-remote" -Method Post -Headers @{'X-Session-Token'=$token} -Body (@{product='antigravity'; target_key='SECONDARY_STANDBY_KEY'} | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+    } catch {
+        $crossAgBlocked = ($_.Exception.Response.StatusCode.value__ -eq 404)
+    }
+    Check $crossAgBlocked '禁止以 Codex Key 呼叫 Antigravity 切換 (404)'
+
+    $crossCodexBlocked = $false
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/switch-remote" -Method Post -Headers @{'X-Session-Token'=$token} -Body (@{product='codex'; target_key=$agStandbyKey} | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+    } catch {
+        $crossCodexBlocked = ($_.Exception.Response.StatusCode.value__ -eq 404)
+    }
+    Check $crossCodexBlocked '禁止以 Antigravity Key 呼叫 Codex 切換 (404)'
+
+    Write-Host "--- 測試 11: Antigravity 安全派送流程與刪除同步 ---" -ForegroundColor Cyan
+    [CodexSwitcher.Web.DashboardServer]::LastPushedBytes = $null
+    [CodexSwitcher.Web.DashboardServer]::LastPushedProduct = $null
+    [CodexSwitcher.Web.DashboardServer]::LastPushedRemotePath = $null
+    [CodexSwitcher.Web.DashboardServer]::LastPushedAGBin = $null
+    $agPushRes = Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/switch-remote" -Method Post -Headers @{'X-Session-Token'=$token} -Body (@{product='antigravity'; target_key=$agStandbyKey; remote_host='192.168.1.195'; remote_user='vince'} | ConvertTo-Json) -ContentType 'application/json'
+    Check ($agPushRes.success -eq $true) 'Antigravity 未鎖定帳號放行成功 (200 OK)'
+    Check ([CodexSwitcher.Web.DashboardServer]::LastPushedProduct -eq 'antigravity') '派送產品記錄為 antigravity'
+    Check ([CodexSwitcher.Web.DashboardServer]::LastPushedRemotePath -eq 'gnome-keyring:gemini/antigravity') '派送目標為 GNOME Keyring'
+    Check ([CodexSwitcher.Web.DashboardServer]::LastPushedAGBin -eq '~/.local/bin/antigravity') '正確傳遞 RemoteAGBin 參數'
+    $agDelivered = [Text.Encoding]::UTF8.GetString([CodexSwitcher.Web.DashboardServer]::LastPushedBytes)
+    Check ($agDelivered.Contains('ag-standby@example.invalid')) '交付正確的 Antigravity 帳號憑證'
+
+    Update-WebDashboardState -AGAccountsList @($agMockList[0])
+    Check (!$script:WebDashboardInstance.AGAccountCredentials.ContainsKey($agStandbyKey)) '刪除 Antigravity 帳號後清除記憶體憑證'
+    $agDeletedBlocked = $false
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/switch-remote" -Method Post -Headers @{'X-Session-Token'=$token} -Body (@{product='antigravity'; target_key=$agStandbyKey} | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+    } catch { $agDeletedBlocked = ($_.Exception.Response.StatusCode.value__ -eq 404) }
+    Check $agDeletedBlocked '已刪除 Antigravity 帳號不可再透過 Web 派送'
+
+    Update-WebDashboardState -AGAccountsList @()
+    $emptyAg = Invoke-WebRequest -Uri "http://127.0.0.1:$testPort/api/accounts?product=antigravity" -Headers @{'X-Session-Token'=$token} -UseBasicParsing
+    Check ($emptyAg.Content -eq '[]' -and $script:WebDashboardInstance.AGAccountCredentials.Count -eq 0) '清空 Antigravity 帳號後 API 回傳 [] 並清空憑證'
+
+    Write-Host "--- 測試 12: 輸入驗證與注入防禦 ---" -ForegroundColor Cyan
+    $badQueryBlocked = $false
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/accounts?product=unknown" -Headers @{'X-Session-Token'=$token} | Out-Null
+    } catch { $badQueryBlocked = ($_.Exception.Response.StatusCode.value__ -eq 400) }
+    Check $badQueryBlocked 'GET /api/accounts 無效 product 回傳 400'
+
+    foreach ($badBody in @(
+        @{ product='unknown'; target_key=$agStandbyKey },
+        @{ product='antigravity'; target_key=$agStandbyKey; remote_host='192.168.1.195;id' },
+        @{ product='antigravity'; target_key=$agStandbyKey; remote_host='-oProxyCommand=x' },
+        @{ product='codex'; target_key='SECONDARY_STANDBY_KEY'; remote_user='-root' }
+    )) {
+        $badReqBlocked = $false
+        try {
+            Invoke-RestMethod -Uri "http://127.0.0.1:$testPort/api/switch-remote" -Method Post -Headers @{'X-Session-Token'=$token} -Body ($badBody | ConvertTo-Json) -ContentType 'application/json' | Out-Null
+        } catch { $badReqBlocked = ($_.Exception.Response.StatusCode.value__ -eq 400) }
+        Check $badReqBlocked ('拒絕惡意或無效切換參數: ' + ($badBody | ConvertTo-Json -Compress))
+    }
+
     Write-Host "PASS: 遠端 Web 儀表板、PIN 驗證、主機帳號鎖定防衝突、API 鑑權、安全推送與刪除同步測試全數通過！" -ForegroundColor Green
 } finally {
     Stop-WebDashboard

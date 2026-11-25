@@ -96,12 +96,12 @@ try {
     $quota = ConvertFrom-AGQuotaReply $reply
     $laterText = ([DateTimeOffset]::Parse($later)).ToLocalTime().ToString('HH:mm')
     $soonText = ([DateTimeOffset]::Parse($soon)).ToLocalTime().ToString('HH:mm')
-    Check ($handler.ModelsCalls -eq 1 -and $handler.CorrectRequests -and $handler.ProjectIncluded) '以相同帳號與官方專案查詢三種模型額度'
-    Check ($quota.FiveHour -match '^G\* 30% \(' -and $quota.FiveHour -match ' / C 80% \(' -and $quota.FiveHour -match ' / A\* 20% \(' -and $quota.FiveHourRemaining -eq 20) 'Argon 與一般 Gemini 獨立分組，摘要優先於 Claude 模型替代值'
-    Check ($quota.FiveHour.Contains('A* 20% (' + $laterText + ')') -and $quota.FiveHour.Contains('C 80% (' + $soonText + ')')) '每種額度的重置時間對應自己的來源，採最低額度模型的時間'
-    Check ($quota.Weekly -like 'G 未提供 / C 60% (*) / A 未提供' -and $quota.WeeklyRemaining -eq 60) '模型額度不推算每週額度'
+    Check ($handler.ModelsCalls -eq 1 -and $handler.CorrectRequests -and $handler.ProjectIncluded) 'Gemini 缺漏時以相同帳號與官方專案查詢模型額度'
+    Check ($quota.FiveHour -match '^G\* 30% \(' -and $quota.FiveHour -match ' / C 80% \(' -and $quota.FiveHour -notmatch ' / A' -and $quota.FiveHourRemaining -eq 30) '僅顯示 Gemini 與 Claude/GPT，不納入 Argon 模型並忽略 Argon 額度'
+    Check ($quota.FiveHour.Contains('G* 30% (' + $laterText + ')') -and $quota.FiveHour.Contains('C 80% (' + $soonText + ')')) '每種額度的重置時間對應自己的來源，採最低額度模型的時間'
+    Check ($quota.Weekly -like 'G 未提供 / C 60% (*)' -and $quota.WeeklyRemaining -eq 60) '模型額度不推算每週額度'
     Check ($quota.Plan -eq 'Pro' -and $quota.Status -eq '已更新／部分額度') '方案與部分額度狀態'
-    Check ($quota.Detail.Contains('回應未標示週期') -and $quota.Detail.Contains('Gemini Flash') -and $quota.Detail.Contains('gemini-tiered') -and $quota.Detail.Contains('Gemini 4 Argon')) '保留三種模型的比例、來源與重置明細'
+    Check ($quota.Detail.Contains('回應未標示週期') -and $quota.Detail.Contains('Gemini Flash') -and $quota.Detail.Contains('gemini-tiered') -and !$quota.Detail.Contains('Argon')) '保留雙模型組的比例、來源與重置明細且不含 Argon'
 
     $models.models.'gemini-tiered'.quotaInfo.remainingFraction = 0.0
     $quota = ConvertFrom-AGQuotaReply (New-TestReply $summaryJson ($models | ConvertTo-Json -Depth 6 -Compress))
@@ -109,14 +109,23 @@ try {
     $models.models.'gemini-tiered'.quotaInfo.Remove('remainingFraction')
     $models.models.'gemini-flash'.quotaInfo.remainingFraction = 1.5
     $quota = ConvertFrom-AGQuotaReply (New-TestReply $summaryJson ($models | ConvertTo-Json -Depth 6 -Compress))
-    Check ($quota.FiveHour -like 'G 未提供 / C 80%* / A*' -and $quota.FiveHour -notmatch 'G\*') '無效 Gemini 比例不以 Argon 額度補值'
+    Check ($quota.FiveHour -like 'G 未提供 / C 80%*' -and $quota.FiveHour -notmatch 'G\*') '無效 Gemini 比例不以 Argon 額度補值'
 
     $handler = New-Object AGQuotaTestHandler
     $handler.Quota = $summaryJson; $handler.ModelsCode = 429
     $quota = ConvertFrom-AGQuotaReply (Fetch-Test $handler $cancel)
-    Check ($quota.FiveHour -like 'G 未提供 / C 80%* / A 未提供' -and $quota.Detail.Contains('HTTP 429')) '模型查詢失敗保留原摘要，缺少 Argon 不補成 100%'
+    Check ($quota.FiveHour -like 'G 未提供 / C 80%*' -and $quota.Detail.Contains('HTTP 429')) '模型查詢失敗保留原摘要，缺漏不補值'
     $quota = ConvertFrom-AGQuotaReply (New-TestReply $summaryJson '{invalid')
-    Check ($quota.Status -eq '已更新／部分額度' -and $quota.Weekly -like 'G 未提供 / C 60%* / A 未提供') '模型回應損壞不影響原摘要'
+    Check ($quota.Status -eq '已更新／部分額度' -and $quota.Weekly -like 'G 未提供 / C 60%*') '模型回應損壞不影響原摘要'
+
+    $geminiOnlySummary = @{ groups=@(@{ buckets=@(
+        @{ bucketId='gemini-5h'; remainingFraction=0.5; resetTime=$soon },
+        @{ bucketId='gemini-weekly'; remainingFraction=0.4; resetTime=$weekly }
+    ) }) } | ConvertTo-Json -Depth 6 -Compress
+    $handler = New-Object AGQuotaTestHandler
+    $handler.Quota = $geminiOnlySummary; $handler.Models = $modelsJson
+    $quota = ConvertFrom-AGQuotaReply (Fetch-Test $handler $cancel)
+    Check ($handler.ModelsCalls -eq 1 -and $quota.FiveHour -match '^G 50%.* / C\* 10% \(' -and $quota.FiveHourRemaining -eq 10) 'Claude/GPT 缺漏時仍以模型額度補充'
 
     $fullBuckets = @(
         @{ bucketId='gemini-5h'; remainingFraction=0.5; resetTime=$soon },
@@ -128,7 +137,7 @@ try {
     $handler = New-Object AGQuotaTestHandler
     $handler.Quota = $full; $handler.Models = $modelsJson
     $quota = ConvertFrom-AGQuotaReply (Fetch-Test $handler $cancel)
-    Check ($handler.ModelsCalls -eq 1 -and $quota.FiveHour -match '^G 50%.* / C 80%.* / A\* 20%' -and $quota.Weekly -match '^G 40%.* / C 60%.* / A 未提供$') '完整舊摘要仍查詢 Argon，保留 Gemini 與 Claude 摘要值'
+    Check ($handler.ModelsCalls -eq 0 -and $quota.Status -eq '已更新' -and $quota.FiveHour -match '^G 50%.* / C 80%.*' -and $quota.FiveHour -notmatch ' / A' -and $quota.Weekly -match '^G 40%.* / C 60%.*') '完整摘要不再查詢模型清單，僅顯示 Gemini 與 Claude/GPT'
 
     [IO.Directory]::CreateDirectory((Join-Path $versionSandbox 'resources\bin')) | Out-Null
     $fixtureApp = Join-Path $versionSandbox 'Antigravity.exe'
@@ -137,48 +146,29 @@ try {
     $handler.Quota = $full; $handler.Models = $modelsJson
     $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } elseif ([Environment]::Is64BitOperatingSystem) { 'amd64' } else { '386' }
     $handler.ExpectedUserAgent = 'antigravity/hub/9.8.7.6 windows/' + $architecture
-    $handler.HubQuota = @{ buckets=$fullBuckets + @(@{ bucketId='gemini-argon-wtu-weekly'; window='weekly'; remainingFraction=0.95; resetTime=$weekly }) } | ConvertTo-Json -Depth 5 -Compress
+    $handler.HubQuota = @{ buckets=$fullBuckets + @(@{ bucketId='gemini-argon-wtu-weekly'; window='weekly'; remainingFraction=0.0; resetTime=$weekly }) } | ConvertTo-Json -Depth 5 -Compress
     $quota = ConvertFrom-AGQuotaReply (Fetch-Test $handler $cancel (Join-Path $versionSandbox 'resources\bin\language_server.exe'))
-    Check ($handler.CorrectRequests -and $handler.ModelsCalls -eq 1) '摘要、方案與模型請求皆使用 hub 識別、已安裝版本及 Windows 平台'
-    Check ($quota.Status -eq '已更新' -and $quota.FiveHour -match 'A 僅每週$' -and $quota.Weekly -match 'A 95% \(' -and $quota.Detail.Contains('Argon 每週')) 'hub 才提供的真實 Argon bucket 可解析，週額度優先於模型值且不冒充五小時額度'
+    Check ($handler.CorrectRequests -and $handler.ModelsCalls -eq 0) '摘要與方案請求使用已安裝版本及 Windows 平台，完整摘要不重複查詢模型'
+    Check ($quota.Status -eq '已更新' -and $quota.FiveHour -notmatch 'A ' -and $quota.Weekly -notmatch 'A ' -and $quota.WeeklyRemaining -eq 40 -and !$quota.Detail.Contains('Argon')) '忽略服務回傳的 Argon bucket，不顯示亦不影響剩餘額度'
 
     $six = @{ buckets=$fullBuckets + @(
-        @{ bucketId='argon-5h'; remainingFraction=0.9; resetTime=$later },
+        @{ bucketId='argon-5h'; remainingFraction=0.0; resetTime=$later },
         @{ bucketId='argon-weekly'; remainingFraction=0.0; resetTime=$weekly }
     ) } | ConvertTo-Json -Depth 5 -Compress
     $quota = ConvertFrom-AGQuotaReply (New-TestReply $six $modelsJson)
-    Check ($quota.Status -eq '已更新' -and $quota.FiveHour -match 'A 0% \(週額度耗盡\)' -and $quota.Weekly -match 'A 0% \(' -and $quota.FiveHourRemaining -eq 0) '合成三組摘要支援各自窗口與每週歸零保護'
-
-    $weeklyOnly = '{"buckets":[{"bucketId":"gemini-argon-wtu-weekly","remainingFraction":0,"resetTime":"' + $weekly + '"}]}'
-    $quota = ConvertFrom-AGQuotaReply (New-TestReply $weeklyOnly $modelsJson)
-    Check ($quota.FiveHour -eq 'G* 30% (' + $laterText + ') / C* 10% (' + $laterText + ') / A 僅每週' -and $quota.Weekly -match 'A 0% \(' -and $quota.FiveHourRemaining -eq 10 -and $quota.WeeklyRemaining -eq 0) 'Argon 每週用盡不改寫 Gemini／Claude 五小時額度'
-    foreach ($disabledModel in @(
-        '{"models":{"gemini-4-argon-disabled":{"quotaInfo":{"remainingFraction":1}}}}',
-        '{"models":{"gemini-4-argon":{"disabled":true,"quotaInfo":{"remainingFraction":1}}}}'
-    )) {
-        $quota = ConvertFrom-AGQuotaReply (New-TestReply $full $disabledModel)
-        Check ($quota.FiveHour -match 'A 未提供$' -and $quota.Weekly -match 'A 未提供$') '停用的 Argon 占位模型不得顯示為滿額'
-    }
+    Check ($quota.Status -eq '已更新' -and $quota.FiveHourRemaining -eq 50 -and $quota.WeeklyRemaining -eq 40 -and $quota.FiveHour -notmatch 'A ' -and $quota.Weekly -notmatch 'A ') '忽略合成 argon-5h／argon-weekly bucket'
 
     $argonOnly = '{"models":{"gemini-4-argon":{"displayName":"Gemini 4 Argon","quotaInfo":{"remainingFraction":0}}}}'
     $quota = ConvertFrom-AGQuotaReply (New-TestReply '{}' $argonOnly)
-    Check ($quota.FiveHour -eq 'G 未提供 / C 未提供 / A* 0% (重置未知)' -and $quota.FiveHourRemaining -eq 0 -and $quota.WeeklyRemaining -eq $null) '只有 Argon 模型時保持獨立，缺少時間與週額度明示未知'
-
-    foreach ($invalid in @('null','"NaN"','"Infinity"','1.5','-0.1')) {
-        $json = '{"models":{"gemini-4-argon":{"quotaInfo":{"remainingFraction":' + $invalid + '}}}}'
-        $quota = ConvertFrom-AGQuotaReply (New-TestReply $full $json)
-        Check ($quota.FiveHour -match 'A 未提供$') '無效 Argon 比例不可顯示為有效額度'
-    }
-    $badReset = '{"models":{"gemini-4-argon":{"quotaInfo":{"remainingFraction":0.2,"resetTime":"invalid"}}}}'
-    Check ((ConvertFrom-AGQuotaReply (New-TestReply '{}' $badReset)).FiveHour -match 'A\* 20% \(重置未知\)') 'Argon 時間損壞保留有效比例，不推算重置時間'
+    Check ($quota.Status -eq '格式不支援' -and $null -eq $quota.FiveHourRemaining) '只有 Argon 模型時不視為有效 Gemini／Claude 額度'
 
     $cancelModel = New-Object Threading.CancellationTokenSource
     try {
         $handler = New-Object AGQuotaTestHandler
-        $handler.Quota = $full; $handler.ModelsDelay = 1000
+        $handler.Quota = $summaryJson; $handler.ModelsDelay = 1000
         $cancelModel.CancelAfter(50)
         $reply = Fetch-Test $handler $cancelModel
-        Check ($reply.Status -eq 'OK' -and $reply.ModelsStatus -eq 'Canceled') 'Argon 模型查詢取消保留已取得摘要'
+        Check ($reply.Status -eq 'OK' -and $reply.ModelsStatus -eq 'Canceled') '模型查詢取消保留已取得摘要'
     } finally { $cancelModel.Dispose() }
 
     foreach ($key in @('B','A')) {
@@ -192,7 +182,7 @@ try {
     $null = $task.GetAwaiter().GetResult()
     $script:AGQuotaJobs = @([pscustomobject]@{ Key='A'; Generation=0; Cancellation=$jobCancel; Task=$task })
     Update-AGQuotaResults
-    Check ($agList.Items['A'].SubItems[1].Text -eq 'Pro' -and $agList.Items['A'].SubItems[2].Text -match 'A\* 20%' -and $agList.Items['A'].SubItems[5].Text -eq '已更新／部分額度' -and $agList.Items['B'].SubItems[1].Text -eq 'waiting') '移除名稱欄後仍依帳號 Key 更新正確的方案、三種額度及狀態欄'
+    Check ($agList.Items['A'].SubItems[1].Text -eq 'Pro' -and $agList.Items['A'].SubItems[2].Text -match '^G 50%.* / C 80%.*' -and $agList.Items['A'].SubItems[5].Text -eq '已更新' -and $agList.Items['B'].SubItems[1].Text -eq 'waiting') '移除名稱欄後仍依帳號 Key 更新正確的方案、雙組額度及狀態欄'
     $staleCancel = New-Object Threading.CancellationTokenSource
     $script:AGQuotaJobs = @([pscustomobject]@{ Key='B'; Generation=-1; Cancellation=$staleCancel; Task=$task })
     Update-AGQuotaResults
@@ -201,7 +191,7 @@ try {
     $quota = ConvertFrom-AGQuotaReply (New-TestReply '{}' '{}')
     Check ($quota.Status -eq '格式不支援' -and $null -eq $quota.FiveHourRemaining) '完全無額度時維持未知狀態'
     Invoke-AGQuotaSelfTest
-    'PASS: Antigravity 三種額度分組、Argon 偵測、重置時間、來源隔離、缺漏與零額度、非同步欄位更新及取消。全程合成資料與模擬 HTTP。'
+    'PASS: Antigravity 雙組額度、Argon 停用與排除、重置時間、來源隔離、缺漏與零額度、非同步欄位更新及取消。全程合成資料與模擬 HTTP。'
 } finally {
     $cancel.Dispose()
     $form.Dispose(); $agList.Dispose(); $agLastQueryLabel.Dispose()
