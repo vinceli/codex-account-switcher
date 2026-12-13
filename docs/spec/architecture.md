@@ -85,6 +85,12 @@ Codex 另支援 `auth_mode: "apikey"` 搭配非空白字串 `OPENAI_API_KEY`，�
 
 ## 5. 唯讀額度查詢
 
+`Refresh-Accounts` 與 `Refresh-AGAccounts` 預設只載入本機清單。傳統清單或公會手動重新整理時才傳入 `-QueryQuota`。Codex 訂閱、已設定預算的 API key 與 Antigravity 依加入順序共用排程。WinForms Timer 每 200 毫秒檢查一次，首筆可立即發送，之後從實際發送時間起隨機等待 3～6 秒。每次最多啟動一個帳號，視窗忙碌後不會集中補發。同一帳號的費用分頁、方案與模型補查沿用原流程。重新整理時取消該產品待發送及進行中的工作，保留共用間隔。
+
+每個帳號的「查詢狀態」在成功解析後附上該筆回應的本機時間 `HH:mm:ss`。API 費用使用最後一頁的回應時間。等待中及失敗的列只顯示狀態，兩分頁均不顯示整輪查詢時間。
+
+各產品的備份目錄下以 `quota/<Key>.bin` 儲存最近一次成功結果，使用 DPAPI CurrentUser 加密及原子寫入。僅保存顯示欄位、顏色、提示、回應時間與費用週期終點。切換及重啟只讀取對應帳號快照，跨日顯示 `MM/dd HH:mm`。失敗不覆寫成功記錄，刪除帳號或變更預算設定時移除對應快照，過期費用不還原。
+
 Codex 的 `QuotaClient.Fetch` 使用 .NET HttpClient 非同步 GET，WinForms Timer 收取已完成 Task。目標限定 `https://chatgpt.com/backend-api/wham/usage`，不跟隨重新導向、無 Cookie、3 秒逾時、回應上限 256 KiB。僅回傳狀態及成功 JSON，錯誤本文與例外內容不寫入日誌。
 
 Codex 目前帳號使用最新登入檔，其他帳號使用現有加密備份；查詢不刷新或回寫認證。Antigravity 目前帳號使用認證管理員中的登入，其他帳號使用加密備份；非同步 POST 至 Google Cloud Code 的 `retrieveUserQuotaSummary`，必要時向 Google OAuth 換發短期權杖，並以 `loadCodeAssist` 查方案。結果依帳號 Key 及查詢世代更新，重新整理、切換／登入／還原、關閉視窗取消舊請求。兩組模型的額度同列顯示，括號內顯示重置時間／剩餘天數，列提示提供完整本地時間。兩分頁移除名稱輸入與名稱欄，清單、公會及 Web 直接顯示電子郵件；既有備份的名稱中繼資料仍可讀取。
@@ -95,7 +101,7 @@ Codex API key 不建立訂閱額度查詢 Task，查詢入口亦檢查認證類�
 
 - 每筆 API key 帳號的設定獨立存於 `billing/<Key>.bin`，內容為帳號識別、Admin key、USD 預算、每月重置日／時／分、設定時的 Windows 本機時區及查詢範圍，整筆以 DPAPI CurrentUser 加密。Admin key 不放入一般帳號備份、`auth.json` 或 Web／SSH 資料；編輯時不回填明文，可獨立移除，刪除帳號時一併刪除設定。
 - 預設以使用者指定的 `key_…` API key ID 篩選，送出 `api_key_ids[]` 與 `group_by[]=api_key_id`；收到不同金鑰識別的結果即拒絕。亦可明確選擇整個組織，UI 狀態與提示會標示組織範圍，避免將其他金鑰成本誤認為單一金鑰費用。
-- `Get-CodexBillingPeriod` 依儲存時區計算 `[本期重置時刻, 下期重置時刻)`；29～31 日遇短月採月底，下月恢復原日。夏令時間無效時刻順延，重複時刻採標準時間。每月邊界由不同月份各自計算，避免二月截日後永遠停留 28 日。WinForms Timer 到達下期邊界時重新整理，開啟程式時依當時時間重算。
+- `Get-CodexBillingPeriod` 依儲存時區計算 `[本期重置時刻, 下期重置時刻)`，29～31 日遇短月採月底，下月恢復原日。夏令時間無效時刻順延，重複時刻採標準時間。每月邊界由不同月份各自計算，避免二月截日後永遠停留 28 日。WinForms Timer 到達下期邊界時清除前期金額，手動重新整理才重算週期並查詢。
 - `BillingClient.Fetch` 只 GET `https://api.openai.com/v1/organization/costs`，以 Admin key 認證，傳送本期起點、`bucket_width=1d` 及 `limit=180`。`Get-CodexBillingQueryEnd` 以查詢時間計算下一個 UTC 零點，供 HTTP 的 `end_time` 與回應範圍驗證共用，避免漏掉當日 bucket；原查詢時間仍用於提示中的時間快照。禁止重新導向與 Cookie，單頁逾時 5 秒、上限 1 MiB。游標編碼後逐頁查詢，最多 10 頁且拒絕重複游標，末頁完成才顯示總數。
 - 費用以 decimal 加總；接受有效空陣列為零，但缺少金額、非 USD、錯誤範圍、分頁失敗與 HTTP 錯誤均顯示未知。預算剩餘＝設定預算－本期已用，金額可為負值，比例限制在 0～100%。這是本機軟性預算估算，不是 OpenAI 餘額或強制使用限制。官方日彙總跨越本期起點時，已用金額加註「約」；費用延遲與日彙總限制於提示中明示。
 - 與訂閱用量共用查詢工作、取消權杖及世代隔離；換期、重新整理、切換或關閉時取消舊結果。傳統清單、公會及 Web 使用 API 費用標題，不將金額誤標為五小時／每週額度。HTTP 錯誤本文與例外詳情不進入 UI 或日誌。

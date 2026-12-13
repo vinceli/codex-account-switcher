@@ -2,15 +2,15 @@
 
 ## 定案
 
-採非同步、唯讀查詢。開啟工具或按「重新整理帳號與額度」時，使用各帳號現有 Access Token 向 `https://chatgpt.com/backend-api/wham/usage` 發送 GET，帶入 `ChatGPT-Account-Id`；目前帳號優先採用最新 `auth.json`，其他帳號使用加密備份。
+開啟工具只載入本機帳號。按「重新整理帳號與額度」或公會的「刷新額度」才啟動非同步唯讀查詢。Codex 訂閱查詢使用各帳號現有 Access Token 向 `https://chatgpt.com/backend-api/wham/usage` 發送 GET，帶入 `ChatGPT-Account-Id`。目前帳號優先採用最新 `auth.json`，其他帳號使用加密備份。
 
 查詢不登出、不換發 Token、不修改 `auth.json` 或備份，也不操作工作區、對話或專案。401 可能表示過期或撤銷，只提示重新授權，不重試。失效備份保留。
 
 ## 實作
 
-- 主程式：`src/CodexAccountSwitcher.ps1`。使用 .NET HttpClient 的非同步 Task，WinForms Timer 僅收取已完成結果；每次請求最多 3 秒，不跟隨重新導向，不保存 Cookie，不記錄憑證或回應原文。
+- 主程式使用 `src/CodexAccountSwitcher.ps1` 的 WinForms Timer，依[共用排程](../spec/architecture.md#5-唯讀額度查詢)隨機間隔 3～6 秒發送下一個帳號的查詢，並收取已完成結果。Codex 訂閱查詢使用 .NET HttpClient 的非同步 Task，每次請求最多 3 秒，不跟隨重新導向，不保存 Cookie，不記錄憑證或回應原文。
 - 清單增加方案、「5 小時用量」、「週用量」及查詢狀態；內容仍依 API 回傳的實際週期與剩餘比例顯示。
-- 重新整理按鈕下方顯示整輪查詢完成時間；剩餘 0% 紅色、低於 30% 黃色、低於 70% 綠色、70% 以上藍色，未知值維持灰色。
+- 成功時在各帳號查詢狀態附上本機更新時間，移除按鈕下方的整輪查詢時間。剩餘 0% 紅色、低於 30% 黃色、低於 70% 綠色、70% 以上藍色，未知值維持灰色。
 - 週剩餘額度為 0% 時，5 小時剩餘額度同步顯示為 0%，兩欄皆套用紅色。
 - 剩餘百分比為 `100 - used_percent`，限制在 0–100。缺值顯示未知，缺窗口顯示未提供。
 - 優先採 `reset_at` 絕對時間；5 小時用量與小於 12 小時週用量改為顯示具體重置時間點（同日 `HH:mm`，跨日 `MM/dd HH:mm`），週用量大於等於 12 小時保持倒數格式（`>=24h` 顯示 `X.Xd`，`12h~24h` 顯示 `XhXXm`）。提示顯示本地詳細重置時間、查詢時間及 `additional_rate_limits` 中其他額度。

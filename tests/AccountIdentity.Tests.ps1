@@ -81,8 +81,6 @@ $currentLabel = New-Object Windows.Forms.Label
 $agCurrentLabel = New-Object Windows.Forms.Label
 $nameBox = New-Object Windows.Forms.TextBox
 $agNameBox = New-Object Windows.Forms.TextBox
-$lastQueryLabel = New-Object Windows.Forms.Label
-$agLastQueryLabel = New-Object Windows.Forms.Label
 $status = New-Object Windows.Forms.Label
 $agStatus = New-Object Windows.Forms.Label
 $script:WebDashboardInstance = [pscustomobject]@{ IsRunning=$true }
@@ -112,7 +110,7 @@ try {
 
     $script:CodexRequests = @()
     Write-Atomic $script:AuthPath $current
-    Refresh-Accounts
+    Refresh-Accounts -QueryQuota
     Check ($list.Items.Count -eq 1 -and $script:CodexRequests.Count -eq 1) '傳統清單與額度每個帳號只有一筆'
     Check ($list.Items[0].Text -eq (Get-Identity $current).Email -and $list.Items[0].SubItems.Count -eq 7) 'Codex 清單只顯示帳號，不重複顯示備份名稱'
     Check ($list.Items[0].SubItems[4].Text -eq '目前') '登入身分改變仍正確標記目前帳號'
@@ -155,7 +153,7 @@ try {
     $script:FakeAGCurrent = [pscustomobject]@{ Entry=$agEntry; Identity=(Get-AGIdentity $agLatest) }
     function Read-AGCurrent { return $script:FakeAGCurrent }
     $script:AGRequests = @()
-    Refresh-AGAccounts
+    Refresh-AGAccounts -QueryQuota
     Check ($agList.Items[0].Text -eq (Get-AGIdentity $agLatest).Email -and $agList.Items[0].SubItems.Count -eq 7) 'Antigravity 清單只顯示帳號，不重複顯示備份名稱'
     Check ($agList.Items.Count -eq 1 -and $script:AGRequests.Count -eq 1 -and $agList.Items[0].SubItems[4].Text -eq '目前') 'Antigravity 清單、額度與目前帳號一致'
     Check ($script:WebSnapshot.AGAccounts.Count -eq 1 -and $script:WebSnapshot.AGHostKey -eq $script:FakeAGCurrent.Identity.Key -and $script:WebSnapshot.AGAccounts[0].Key -eq $script:WebSnapshot.AGHostKey) 'Refresh-AGAccounts 同步 Antigravity 清單與主機鎖定至 Web'
@@ -203,7 +201,7 @@ try {
     Save-CodexApiKey 'synthetic-api-account-B' '第二把 API key'
     Check (@(Get-AccountBackups | Where-Object { $_.AuthMode -eq 'apikey' }).Count -eq 2) '不同 API key 分別保存'
     $script:CodexRequests = @()
-    Refresh-Accounts
+    Refresh-Accounts -QueryQuota
     Check ($list.Items.Count -eq 1 -and $apiList.Items.Count -eq 2 -and $script:CodexRequests.Count -eq 1) '訂閱與 API key 分別列入獨立表格，只有訂閱帳號查詢訂閱額度'
     Check ($apiList.Items[$apiIdentity.Key].SubItems[1].Text -eq 'API key' -and $apiList.Items[$apiIdentity.Key].SubItems[2].Text -eq '未設定' -and $apiList.Items[$apiIdentity.Key].SubItems[5].Text -eq 'API 計費') 'API key 未設定預算時明示未設定'
     Check ($apiList.Items[$apiIdentity.Key].Text.Contains('API 更新名稱') -and !$apiList.Items[$apiIdentity.Key].Text.Contains($apiSecret)) 'API key 表格使用名稱與雜湊摘要，不顯示金鑰'
@@ -264,7 +262,7 @@ try {
     Check (@(Get-AccountBackups -Antigravity).Count -eq 1) 'Antigravity 刪除後可明確重新儲存'
     'PASS: 帳號唯一識別、API key 加密儲存與雙向切換、額度隔離、Codex／Antigravity 刪除、重複備份清除、刪除防復活及 Web 同步。未讀寫真實憑證。'
 } finally {
-    foreach ($control in @($list,$apiList,$agList,$currentLabel,$agCurrentLabel,$nameBox,$agNameBox,$lastQueryLabel,$agLastQueryLabel,$status,$agStatus)) { $control.Dispose() }
+    foreach ($control in @($list,$apiList,$agList,$currentLabel,$agCurrentLabel,$nameBox,$agNameBox,$status,$agStatus)) { $control.Dispose() }
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if ([IO.Path]::GetFullPath($sandbox).StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $sandbox -Leaf) -like 'AccountIdentityTest-*') {
         Remove-Item -LiteralPath $sandbox -Recurse -Force

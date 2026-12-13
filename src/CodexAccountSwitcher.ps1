@@ -378,6 +378,7 @@ function Remove-AccountBackup([string]$Path, [switch]$Antigravity) {
         }
     )
     Write-Atomic (Join-Path $store ($target.Key + '.deleted')) ([byte[]]@(1))
+    Remove-QuotaSnapshot $store $target.Key
     foreach ($backupPath in $paths) { [IO.File]::Delete($backupPath) }
     if (!$Antigravity) {
         $billingPath = Get-CodexBillingPath $target.Key
@@ -752,7 +753,7 @@ function Get-QuotaColor($Remaining) {
 }
 
 function ConvertFrom-QuotaReply($Reply) {
-    $result = [pscustomobject]@{ Plan='—'; Primary='未知'; Secondary='未知'; PrimaryRemaining=$null; SecondaryRemaining=$null; Status='查詢失敗'; Detail='' }
+    $result = [pscustomobject]@{ Plan='—'; Primary='未知'; Secondary='未知'; PrimaryRemaining=$null; SecondaryRemaining=$null; Status='查詢失敗'; Detail=''; UpdatedAt=$null }
     if ($Reply.Status -ne 'OK') {
         $result.Status = switch ($Reply.Status) {
             'HTTP 401' { '需重新授權' }
@@ -790,16 +791,54 @@ function ConvertFrom-QuotaReply($Reply) {
             $result.Status = '已更新／多額度'
         }
         $result.Detail = $details -join "`r`n"
+        $result.UpdatedAt = $Reply.ReceivedAt
     } catch { $result.Status = '格式不支援'; $result.Detail = '服務回傳格式無法辨識，未修改憑證。' }
     return $result
 }
 
 $script:QuotaJobs = @()
 $script:QuotaGeneration = 0
-$script:QuotaQueryStarted = $false
+$script:QuotaOrder = 0
+$script:NextQuotaStart = 0
+
+function Start-NextQuotaQuery {
+    if ($form.IsDisposed -or $form.Disposing -or [Diagnostics.Stopwatch]::GetTimestamp() -lt $script:NextQuotaStart) { return }
+
+    # 兩個分頁共用發送間隔，尚未發送的工作仍由各分頁負責取消。
+    $next = $null
+    foreach ($job in ($script:QuotaJobs + $script:AGQuotaJobs)) {
+        if (!$job.Task -and (!$next -or $job.Order -lt $next.Order)) { $next = $job }
+    }
+    if (!$next) { return }
+
+    try {
+        switch ($next.Kind) {
+            'Codex' {
+                $item = $list.Items[$next.Key]
+                Start-CodexQuotaRequest $next
+            }
+            'Antigravity' {
+                $item = $agList.Items[$next.Key]
+                Start-AGQuotaRequest $next
+            }
+            'Billing' {
+                $item = $apiList.Items[$next.Key]
+                $next.QueriedAt = [DateTimeOffset]::UtcNow
+                Start-CodexBillingPage $next ''
+            }
+        }
+        $item.SubItems[5].Text = if ($next.Kind -eq 'Billing') { '費用查詢中…' } else { '查詢中…' }
+    } catch {
+        $next.Task = [Threading.Tasks.Task]::FromResult([pscustomobject]@{ Status='NetworkError' })
+    } finally {
+        if ($next.Kind -ne 'Billing') { $next.Request = $null }
+    }
+    $delay = Get-Random -Minimum 3 -Maximum 7
+    $script:NextQuotaStart = [Diagnostics.Stopwatch]::GetTimestamp() + $delay * [Diagnostics.Stopwatch]::Frequency
+}
+
 function Stop-QuotaQueries {
     $script:QuotaGeneration++
-    $script:QuotaQueryStarted = $false
     foreach ($job in $script:QuotaJobs) { $job.Cancellation.Cancel(); $job.Cancellation.Dispose() }
     $script:QuotaJobs = @()
 }
@@ -807,10 +846,66 @@ function Stop-QuotaQueries {
 function Start-QuotaQuery([byte[]]$Bytes, [string]$Key) {
     if ((Get-Identity $Bytes).AuthMode -eq 'apikey') { return }
     $auth = $script:Utf8.GetString($Bytes) | ConvertFrom-Json
-    $cancel = New-Object Threading.CancellationTokenSource
-    $task = [CodexSwitcher.QuotaClient]::Fetch($auth.tokens.access_token, $auth.tokens.account_id, $cancel.Token, $null)
-    $script:QuotaJobs += [pscustomobject]@{ Key=$Key; Generation=$script:QuotaGeneration; Cancellation=$cancel; Task=$task }
-    $script:QuotaQueryStarted = $true
+    $script:QuotaJobs += [pscustomobject]@{
+        Kind='Codex'; Key=$Key; Generation=$script:QuotaGeneration; Order=(++$script:QuotaOrder)
+        Request=@{ AccessToken=$auth.tokens.access_token; AccountId=$auth.tokens.account_id }
+        Cancellation=(New-Object Threading.CancellationTokenSource); Task=$null
+    }
+}
+
+function Start-CodexQuotaRequest($Job) {
+    $Job.Task = [CodexSwitcher.QuotaClient]::Fetch($Job.Request.AccessToken, $Job.Request.AccountId, $Job.Cancellation.Token, $null)
+}
+
+function Format-QuotaStatus($Quota) {
+    if (!$Quota.UpdatedAt) { return $Quota.Status }
+    $local = $Quota.UpdatedAt.ToLocalTime()
+    $format = if ($local.Date -eq [datetime]::Today) { 'HH:mm:ss' } else { 'MM/dd HH:mm' }
+    return $Quota.Status + ' ' + $local.ToString($format)
+}
+
+function Remove-QuotaSnapshot($Store, $Key) {
+    $path = Join-Path $Store ("quota\" + $Key + '.bin')
+    if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+}
+
+function Save-QuotaSnapshot($Store, $Item, $Quota, $PeriodEnd) {
+    if (!$Store -or !$Quota.UpdatedAt -or $Item.Name -cnotmatch '^[a-f0-9]{64}$') { return }
+    try {
+        $snapshot = @{
+            Key=$Item.Name; Plan=$Item.SubItems[1].Text; Primary=$Item.SubItems[2].Text; Secondary=$Item.SubItems[3].Text
+            PrimaryColor=$Item.SubItems[2].ForeColor.ToArgb(); SecondaryColor=$Item.SubItems[3].ForeColor.ToArgb()
+            Status=$Quota.Status; Detail=$Quota.Detail; UpdatedAt=$Quota.UpdatedAt.ToUnixTimeSeconds()
+            PeriodEnd=$(if ($PeriodEnd) { $PeriodEnd.ToUnixTimeSeconds() } else { 0 })
+        }
+        $plain = $script:Utf8.GetBytes(($snapshot | ConvertTo-Json -Compress))
+        $cipher = [Security.Cryptography.ProtectedData]::Protect($plain, $null, 'CurrentUser')
+        Write-Atomic (Join-Path $Store ("quota\" + $Item.Name + '.bin')) $cipher
+    } catch { Write-SwitcherLog 'WARN' '無法儲存額度查詢記錄' }
+}
+
+function Restore-QuotaSnapshot($Store, $Item, [switch]$Billing) {
+    $path = Join-Path $Store ("quota\" + $Item.Name + '.bin')
+    if (![IO.File]::Exists($path)) { return }
+    try {
+        $plain = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path), $null, 'CurrentUser')
+        $snapshot = $script:Utf8.GetString($plain) | ConvertFrom-Json
+        if ($snapshot.Key -cne $Item.Name -or [bool]$snapshot.PeriodEnd -ne [bool]$Billing) { return }
+        if ($Billing) {
+            $end = [DateTimeOffset]::FromUnixTimeSeconds($snapshot.PeriodEnd)
+            if ($end -le [DateTimeOffset]::UtcNow) { return }
+            if (!$script:NextBillingReset -or $end -lt $script:NextBillingReset) { $script:NextBillingReset=$end }
+        }
+        $snapshot.UpdatedAt = [DateTimeOffset]::FromUnixTimeSeconds($snapshot.UpdatedAt)
+        $Item.SubItems[1].Text = $snapshot.Plan
+        $Item.SubItems[2].Text = $snapshot.Primary
+        $Item.SubItems[3].Text = $snapshot.Secondary
+        $Item.UseItemStyleForSubItems = $false
+        $Item.SubItems[2].ForeColor = [Drawing.Color]::FromArgb([int]$snapshot.PrimaryColor)
+        $Item.SubItems[3].ForeColor = [Drawing.Color]::FromArgb([int]$snapshot.SecondaryColor)
+        $Item.SubItems[5].Text = Format-QuotaStatus $snapshot
+        $Item.ToolTipText = $snapshot.Detail
+    } catch { Write-SwitcherLog 'WARN' '無法讀取額度查詢記錄' }
 }
 
 function Update-QuotaResults {
@@ -833,8 +928,9 @@ function Update-QuotaResults {
             $item.UseItemStyleForSubItems = $false
             $item.SubItems[2].ForeColor = Get-QuotaColor $quota.PrimaryRemaining
             $item.SubItems[3].ForeColor = Get-QuotaColor $quota.SecondaryRemaining
-            $item.SubItems[5].Text = $quota.Status
+            $item.SubItems[5].Text = Format-QuotaStatus $quota
             $item.ToolTipText = $quota.Detail
+            Save-QuotaSnapshot $script:StorePath $item $quota $job.Period.End
             $changed = $true
         } finally {
             if ($completed) {
@@ -843,9 +939,7 @@ function Update-QuotaResults {
             }
         }
     }
-    if ($changed -or ($script:QuotaQueryStarted -and !$script:QuotaJobs.Count)) {
-        if ($null -ne $lastQueryLabel) { $lastQueryLabel.Text = '最後查詢：' + (Get-Date).ToString('HH:mm:ss') }
-        if (!$script:QuotaJobs.Count) { $script:QuotaQueryStarted = $false }
+    if ($changed) {
         Sync-WebDashboardAccounts
         Update-GuildView
     }
@@ -1041,9 +1135,10 @@ function Set-Status([string]$Message) {
     $label.Text = $Message; $label.Refresh()
 }
 
-function Invoke-Action([scriptblock]$Action, [scriptblock]$Refresh = { Refresh-Accounts }) {
-    if ($tabs.SelectedTab -eq $codexTab) { Stop-QuotaQueries }
-    else { Stop-AGQuotaQueries }
+function Invoke-Action([scriptblock]$Action, [scriptblock]$Refresh) {
+    $useAG = if ($script:CurrentViewMode -eq 'Guild') { $script:CurrentGuildProduct -eq 'Antigravity' } else { $tabs.SelectedTab -eq $agTab }
+    if ($useAG) { Stop-AGQuotaQueries; $generation = $script:AGQuotaGeneration }
+    else { Stop-QuotaQueries; $generation = $script:QuotaGeneration }
     $form.UseWaitCursor=$true
     foreach ($button in $script:Buttons) { if ($button -is [Windows.Forms.Button]) { $button.Enabled=$false } }
     try { & $Action }
@@ -1053,7 +1148,12 @@ function Invoke-Action([scriptblock]$Action, [scriptblock]$Refresh = { Refresh-A
         [Windows.Forms.MessageBox]::Show($_.Exception.Message, '未完成操作', 'OK', 'Warning') | Out-Null
     }
     finally {
-        if ($tabs.SelectedTab -eq $agTab -or !$script:QuotaJobs.Count) { & $Refresh }
+        $currentGeneration = if ($useAG) { $script:AGQuotaGeneration } else { $script:QuotaGeneration }
+        if ($generation -eq $currentGeneration) {
+            if ($Refresh) { & $Refresh }
+            elseif ($useAG) { Refresh-AGAccounts }
+            else { Refresh-Accounts }
+        }
         $form.UseWaitCursor=$false
         foreach ($button in $script:Buttons) { if ($button -is [Windows.Forms.Button]) { $button.Enabled=$true } }
         if ($IsolatedAntigravityTestPath) {
@@ -1074,10 +1174,9 @@ function Get-SelectedCodexAccount {
     throw '請先在訂閱帳號或 API key 表格選擇帳號。'
 }
 
-function Refresh-Accounts {
+function Refresh-Accounts([switch]$QueryQuota) {
     Stop-QuotaQueries
     $script:NextBillingReset = $null
-    if ($null -ne $lastQueryLabel) { $lastQueryLabel.Text = '最後查詢：查詢中…' }
     $list.Items.Clear()
     $apiList.Items.Clear()
     $currentKey = ''
@@ -1091,24 +1190,29 @@ function Refresh-Accounts {
         try {
             $item = New-Object Windows.Forms.ListViewItem($record.Email)
             $isApiKey = $record.AuthMode -eq 'apikey'
-            $columns = if ($isApiKey) { @('API key','未設定','未設定') } else { @('—','查詢中…','查詢中…') }
+            $columns = if ($isApiKey) { @('API key','未設定','未設定') } else { @('—','—','—') }
             foreach ($value in $columns) { [void]$item.SubItems.Add($value) }
             [void]$item.SubItems.Add($(if ($record.Key -eq $currentKey) { '目前' } else { '' }))
-            [void]$item.SubItems.Add($(if ($isApiKey) { 'API 計費' } else { '查詢中…' }))
+            [void]$item.SubItems.Add($(if ($isApiKey) { 'API 計費' } elseif ($QueryQuota) { '等待查詢…' } else { '尚未查詢' }))
             [void]$item.SubItems.Add($record.Saved)
             $item.Name=$record.Key
             $item.Tag=$record.Path
             $targetList = if ($isApiKey) { $apiList } else { $list }
             [void]$targetList.Items.Add($item)
-            $bytes = if ($record.Key -eq $currentKey) { $current.Bytes } else { $record.Bytes }
-            if ($isApiKey) { Start-CodexBillingQuery $record.Key $item }
-            else { Start-QuotaQuery $bytes $record.Key }
+            if ($isApiKey) { Start-CodexBillingQuery $record.Key $item -LoadOnly:(!$QueryQuota) }
+            elseif ($QueryQuota) {
+                $bytes = if ($record.Key -eq $currentKey) { $current.Bytes } else { $record.Bytes }
+                Start-QuotaQuery $bytes $record.Key
+            }
+            if (!$QueryQuota -and $item.SubItems[5].Text -eq '尚未查詢') {
+                Restore-QuotaSnapshot $script:StorePath $item -Billing:$isApiKey
+            }
         } catch { $bad++ }
     }
     Write-SwitcherLog 'DEBUG' '刷新清單完成' "CurrentKey=$currentKey, Subscriptions=$($list.Items.Count), ApiKeys=$($apiList.Items.Count), Corrupted=$bad"
-    if (!$script:QuotaJobs.Count -and $null -ne $lastQueryLabel) { $lastQueryLabel.Text = '最後查詢：無可查詢帳號' }
     if ($bad) { Set-Status "有 $bad 個備份無法解密，未列入清單；原檔已保留。" }
     Sync-WebDashboardAccounts
+    if ($script:CurrentViewMode -eq 'Guild') { Update-GuildView }
 }
 
 function Sync-WebDashboardAccounts {
@@ -1275,9 +1379,8 @@ function Sync-WebDashboardAccounts {
     Update-WebDashboardState -HostActiveKey $currentKey -RemoteHost $remoteH -RemoteUser $remoteU -RemotePort $remoteP -RemoteCodexPath $remoteCodexPath -RemoteAGBin $remoteAGBin -AccountsList $accounts -AGHostActiveKey $agCurrentKey -AGAccountsList $agAccounts
 }
 
-function Refresh-AGAccounts {
+function Refresh-AGAccounts([switch]$QueryQuota) {
     Stop-AGQuotaQueries
-    if ($null -ne $agLastQueryLabel) { $agLastQueryLabel.Text = '最後查詢：查詢中…' }
     $agList.Items.Clear()
     $currentKey = ''
     try {
@@ -1289,20 +1392,22 @@ function Refresh-AGAccounts {
     foreach ($record in @(Get-AccountBackups -Antigravity -BadCount ([ref]$bad))) {
         try {
             $item = New-Object Windows.Forms.ListViewItem($record.Email)
-            foreach ($value in @('—','查詢中…','查詢中…')) { [void]$item.SubItems.Add($value) }
+            foreach ($value in @('—','—','—')) { [void]$item.SubItems.Add($value) }
             [void]$item.SubItems.Add($(if ($record.Key -eq $currentKey) { '目前' } else { '' }))
-            [void]$item.SubItems.Add('查詢中…')
+            [void]$item.SubItems.Add($(if ($QueryQuota) { '等待查詢…' } else { '尚未查詢' }))
             [void]$item.SubItems.Add($record.Saved)
             $item.Name = $record.Key
             $item.Tag = $record.Path
             [void]$agList.Items.Add($item)
-            $entry = if ($record.Key -eq $currentKey) { $current.Entry } else { $record.Entry }
-            Start-AGQuotaQuery $entry.Blob $record.Key
+            if ($QueryQuota) {
+                $entry = if ($record.Key -eq $currentKey) { $current.Entry } else { $record.Entry }
+                Start-AGQuotaQuery $entry.Blob $record.Key
+            } else { Restore-QuotaSnapshot $script:AGStorePath $item }
         } catch { $bad++ }
     }
-    if (!$script:AGQuotaJobs.Count -and $null -ne $agLastQueryLabel) { $agLastQueryLabel.Text = '最後查詢：無可查詢帳號' }
     if ($bad) { $agStatus.Text = "有 $bad 個 Antigravity 備份無法解密；原檔已保留。" }
     Sync-WebDashboardAccounts
+    if ($script:CurrentViewMode -eq 'Guild') { Update-GuildView }
 }
 
 $title=New-Label 'Codex 帳號切換' 24 18 520 34
@@ -1326,13 +1431,13 @@ $subscriptionTitle=New-Label '訂閱帳號' 26 110 1246 24
 $subscriptionTitle.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 10, [Drawing.FontStyle]::Bold)
 $list=New-Object Windows.Forms.ListView
 $list.SetBounds(26,138,1246,112); $list.View='Details'; $list.FullRowSelect=$true; $list.MultiSelect=$false; $list.HideSelection=$false; $list.ShowItemToolTips=$true
-foreach ($column in @(@('帳號',270),@('方案',70),@('5 小時用量／重置',230),@('週用量／重置',230),@('使用中',60),@('查詢狀態',115),@('備份時間',160))) { [void]$list.Columns.Add($column[0],$column[1]) }
+foreach ($column in @(@('帳號',270),@('方案',70),@('5 小時用量／重置',230),@('週用量／重置',230),@('使用中',60),@('查詢狀態',180),@('備份時間',160))) { [void]$list.Columns.Add($column[0],$column[1]) }
 $codexTab.Controls.Add($list)
 $apiTitle=New-Label 'API key 帳號（USD）' 26 260 1246 24
 $apiTitle.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 10, [Drawing.FontStyle]::Bold)
 $apiList=New-Object Windows.Forms.ListView
 $apiList.SetBounds(26,288,1246,112); $apiList.View='Details'; $apiList.FullRowSelect=$true; $apiList.MultiSelect=$false; $apiList.HideSelection=$false; $apiList.ShowItemToolTips=$true
-foreach ($column in @(@('帳號',270),@('類型',70),@('本期已用金額',230),@('預算剩餘估算',230),@('使用中',60),@('查詢狀態',115),@('備份時間',160))) { [void]$apiList.Columns.Add($column[0],$column[1]) }
+foreach ($column in @(@('帳號',270),@('類型',70),@('本期已用金額',210),@('預算剩餘估算',230),@('使用中',60),@('查詢狀態',220),@('備份時間',160))) { [void]$apiList.Columns.Add($column[0],$column[1]) }
 $codexTab.Controls.Add($apiList)
 $list.Add_SelectedIndexChanged({
     if ($list.SelectedItems.Count) { foreach ($item in @($apiList.SelectedItems)) { $item.Selected=$false } }
@@ -1375,11 +1480,7 @@ $billing=New-Button 'API 預算設定' 856 412 220 {
         Show-CodexBillingDialog ([string]$apiList.SelectedItems[0].Tag)
     }
 }
-$refresh=New-Button '重新整理帳號與額度' 1086 412 186 { Invoke-Action { Refresh-Accounts } }
-$lastQueryLabel=New-Label '最後查詢：尚未查詢' 1022 454 250 24
-$lastQueryLabel.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 8.5)
-$lastQueryLabel.TextAlign='MiddleCenter'
-$lastQueryLabel.ForeColor=[Drawing.Color]::FromArgb(70,80,90)
+$refresh=New-Button '重新整理帳號與額度' 1086 412 186 { Invoke-Action { Refresh-Accounts -QueryQuota } }
 $status=New-Label '選取任一表格中的帳號即可切換或刪除；API 預算設定請選取 API key 帳號。' 26 456 980 36
 $status.ForeColor=[Drawing.Color]::FromArgb(45,75,90)
 $note=New-Label '訂閱帳號顯示 5 小時／週額度；API key 顯示 OpenAI 本期費用與預算估算。滑鼠停留帳號列可查看查詢範圍及週期。' 26 500 1246 30
@@ -1397,7 +1498,7 @@ $agSave = New-Button '儲存目前帳號' 1088 62 184 {
 }
 $agList = New-Object Windows.Forms.ListView
 $agList.SetBounds(26,118,1246,246); $agList.View='Details'; $agList.FullRowSelect=$true; $agList.MultiSelect=$false; $agList.HideSelection=$false; $agList.ShowItemToolTips=$true
-foreach ($column in @(@('帳號',180),@('方案',55),@('模型／5 小時額度與重置',350),@('每週額度與重置',320),@('使用中',60),@('查詢狀態',120),@('備份時間',140))) { [void]$agList.Columns.Add($column[0],$column[1]) }
+foreach ($column in @(@('帳號',180),@('方案',55),@('模型／5 小時額度與重置',320),@('每週額度與重置',280),@('使用中',60),@('查詢狀態',190),@('備份時間',140))) { [void]$agList.Columns.Add($column[0],$column[1]) }
 $agTab.Controls.Add($agList)
 $agSwitch = New-Button '切換並重新啟動' 26 380 160 {
     Invoke-Action {
@@ -1421,11 +1522,7 @@ $agDelete = New-Button '刪除已儲存帳號' 526 380 160 {
         Confirm-AccountDeletion ([string]$agList.SelectedItems[0].Tag) -Antigravity
     } { Refresh-AGAccounts }
 }
-$agRefresh = New-Button '重新整理帳號與額度' 1086 380 186 { Invoke-Action { Refresh-AGAccounts } { Refresh-AGAccounts } }
-$agLastQueryLabel=New-Label '最後查詢：尚未查詢' 1022 422 250 24
-$agLastQueryLabel.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 8.5)
-$agLastQueryLabel.TextAlign='MiddleCenter'
-$agLastQueryLabel.ForeColor=[Drawing.Color]::FromArgb(70,80,90)
+$agRefresh = New-Button '重新整理帳號與額度' 1086 380 186 { Invoke-Action { Refresh-AGAccounts -QueryQuota } }
 $agLog = New-Button '查看日誌 (Log)' 1114 16 158 {
     if (!(Test-Path -LiteralPath $script:LogPath)) { Write-SwitcherLog 'INFO' '切換工具日誌初始化' }
     Start-Process notepad.exe -ArgumentList "`"$script:LogPath`""
@@ -1442,7 +1539,7 @@ if ($IsolatedAntigravityTestPath) {
 }
 $quotaTimer = New-Object Windows.Forms.Timer
 $quotaTimer.Interval = 200
-$quotaTimer.Add_Tick({ Update-QuotaResults; Update-AGQuotaResults; Update-CodexBillingCycles })
+$quotaTimer.Add_Tick({ Update-CodexBillingCycles; Start-NextQuotaQuery; Update-QuotaResults; Update-AGQuotaResults })
 function Initialize-WebDashboardTab {
     $script:CurrentPage = $webTab
 
@@ -1710,12 +1807,13 @@ function Initialize-WebDashboardTab {
 
 Initialize-WebDashboardTab
 Initialize-GuildView
+$form.Add_Shown({ if ($script:CurrentViewMode -eq 'Guild') { Update-GuildView } })
 $form.Add_FormClosing({ $quotaTimer.Stop(); Stop-QuotaQueries; Stop-AGQuotaQueries; Stop-WebDashboard })
 try {
     if ($PreviewPath) {
         $currentLabel.Text='登入檔帳號：account-a@example.invalid'
         $item=New-Object Windows.Forms.ListViewItem('account-a@example.invalid')
-        foreach ($value in @('plus','78% (15:08)','84% (6.8d)','目前','已更新','2026-09-17 12:00')) { [void]$item.SubItems.Add($value) }
+        foreach ($value in @('plus','78% (15:08)','84% (6.8d)','目前','已更新 12:05:10','2026-09-17 12:00')) { [void]$item.SubItems.Add($value) }
         $item.UseItemStyleForSubItems=$false
         $item.SubItems[2].ForeColor=Get-QuotaColor 78
         $item.SubItems[3].ForeColor=Get-QuotaColor 84
@@ -1725,10 +1823,10 @@ try {
         [void]$list.Items.Add($item)
         $agCurrentLabel.Text = '目前登入：account-b@example.invalid'
         $apiItem=New-Object Windows.Forms.ListViewItem('API 測試帳號 (API key · 12345678)')
-        foreach ($value in @('API key','USD 12.34','估 USD 87.66 (87.7%)','','已更新（估算）','2026-11-15 12:00')) { [void]$apiItem.SubItems.Add($value) }
+        foreach ($value in @('API key','USD 12.34','估 USD 87.66 (87.7%)','','已更新（估算） 12:05:17','2026-11-15 12:00')) { [void]$apiItem.SubItems.Add($value) }
         [void]$apiList.Items.Add($apiItem)
         $agItem = New-Object Windows.Forms.ListViewItem('account-b@example.invalid')
-        foreach ($value in @('Pro','G 86% (21:40) / C 100% (22:10)','G 48% (1.1d) / C 1% (2.5d)','目前','已更新','2026-09-24 12:00')) { [void]$agItem.SubItems.Add($value) }
+        foreach ($value in @('Pro','G 86% (21:40) / C 100% (22:10)','G 48% (1.1d) / C 1% (2.5d)','目前','已更新 12:05:25','2026-09-24 12:00')) { [void]$agItem.SubItems.Add($value) }
         $agItem.UseItemStyleForSubItems=$false
         $agItem.SubItems[2].ForeColor=Get-QuotaColor 86
         $agItem.SubItems[3].ForeColor=Get-QuotaColor 1

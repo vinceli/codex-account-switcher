@@ -63,7 +63,6 @@ $list=New-Object Windows.Forms.ListView
 $form.Controls.Add($list)
 $apiList=New-Object Windows.Forms.ListView
 $form.Controls.Add($apiList)
-$lastQueryLabel=New-Object Windows.Forms.Label
 $cancel=New-Object Threading.CancellationTokenSource
 try {
     Save-CodexApiKey 'synthetic-billing-key' '預算測試'
@@ -174,12 +173,12 @@ try {
     function Refresh-Accounts { $script:ResetRefresh++; $script:NextBillingReset=$null }
     $script:NextBillingReset=[DateTimeOffset]::UtcNow.AddSeconds(-1)
     Update-CodexBillingCycles; Update-CodexBillingCycles
-    Check ($script:ResetRefresh -eq 1) '到重置時刻自動更新一次'
+    Check ($script:ResetRefresh -eq 1) '到重置時刻重新載入本機清單一次'
     Remove-AccountBackup $record.Path
     Check (!(Test-Path -LiteralPath $path)) '刪除帳號一併刪除 Admin key 與預算設定'
     'PASS: Admin key DPAPI 設定、每月時區與月底重置、Costs 篩選與分頁、預算估算、失敗保護、非同步取消及帳號刪除清理；全程合成資料與模擬 HTTP。'
 } finally {
-    Stop-QuotaQueries; $cancel.Dispose(); $form.Dispose(); $lastQueryLabel.Dispose()
+    Stop-QuotaQueries; $cancel.Dispose(); $form.Dispose()
     $tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if ((Test-Path -LiteralPath $sandbox) -and [IO.Path]::GetFullPath($sandbox).StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -and (Split-Path $sandbox -Leaf) -like 'CodexBillingTest-*') { Remove-Item -LiteralPath $sandbox -Recurse -Force }
 }

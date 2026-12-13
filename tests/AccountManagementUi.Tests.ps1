@@ -26,17 +26,24 @@ $PreviewPath = Join-Path $sandbox 'preview.png'
 . (Join-Path $sourceRoot 'GuildView.ps1')
 . (Join-Path $sourceRoot 'CodexBilling.ps1')
 function Get-ApplicationIcon { return $null }
-function Start-QuotaQuery([byte[]]$Bytes, [string]$Key) {
-    $item=$list.Items[$Key]
-    $item.SubItems[1].Text='plus'; $item.SubItems[2].Text='78% (15:08)'; $item.SubItems[3].Text='84% (6.8d)'; $item.SubItems[5].Text='已更新'
+$script:SentKeys = @()
+function Start-CodexQuotaRequest($Job) {
+    $script:SentKeys += $Job.Key
+    $json='{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":22},"secondary_window":{"used_percent":16}}}'
+    $Job.Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ Status='OK'; Json=$json; ReceivedAt=[DateTimeOffset]::new([datetime]::Today.AddHours(13).AddSeconds(12)) })
+}
+function Start-AGQuotaRequest($Job) {
+    $script:SentKeys += $Job.Key
+    $Job.Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ Status='HTTP 429' })
 }
 function Switch-Account([string]$Path) { $script:SwitchedPath=$Path }
 function Confirm-AccountDeletion([string]$Path) { $script:DeletedPath=$Path }
 function Read-AGCurrent { throw 'no-ag-in-ui-test' }
 function Start-CodexBillingPage($Job, [string]$Page) {
+    $script:SentKeys += $Job.Key
     $json=@{ object='page'; has_more=$false; data=@(@{ start_time=$Job.Period.Start.ToUnixTimeSeconds(); end_time=$Job.QueriedAt.ToUnixTimeSeconds()
         results=@(@{ object='organization.costs.result'; api_key_id='key_ui'; amount=@{ currency='usd'; value=7.25 } }) }) } | ConvertTo-Json -Depth 8 -Compress
-    $Job.Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ Status='OK'; Json=$json })
+    $Job.Task=[Threading.Tasks.Task]::FromResult([pscustomobject]@{ Status='OK'; Json=$json; ReceivedAt=[DateTimeOffset]::new([datetime]::Today.AddHours(13).AddSeconds(20)) })
 }
 function Check([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw ('測試失敗：' + $Message) }
@@ -123,6 +130,7 @@ try {
     $form.Show()
     [Windows.Forms.Application]::DoEvents()
     Check ($codexTab.Controls.Contains($addApiKey) -and $codexTab.Controls.Contains($delete) -and $agTab.Controls.Contains($agDelete)) '兩產品顯示管理按鈕'
+    Check (!(@($codexTab.Controls) + @($agTab.Controls) | Where-Object { $_.Text -like '最後查詢*' })) '兩分頁均已移除最後查詢標籤'
     Check ($null -ne $script:webRemoteAGBinBox -and $null -ne $script:webHostLockLabel -and $null -ne $script:webStartBtn) '遠端副機分頁關鍵控制項已建立'
     $grpRemote = $script:webRemoteAGBinBox.Parent
     Check ($script:webRemoteHostBox.Bottom -le $script:webRemoteUserBox.Top -and
@@ -147,6 +155,8 @@ try {
     $subscriptionBytes=$script:Utf8.GetBytes((@{ auth_mode='chatgpt'; tokens=@{ id_token=$jwt; account_id='ui-workspace'; access_token='ui-access'; refresh_token='ui-refresh' } } | ConvertTo-Json -Depth 4 -Compress))
     Save-Backup $subscriptionBytes '介面測試訂閱' ''
     Refresh-Accounts
+    Start-NextQuotaQuery
+    Check (!$script:QuotaJobs.Count -and !$script:SentKeys.Count -and $list.Items[0].SubItems[5].Text -eq '尚未查詢') '啟動載入訂閱只顯示帳號，不排程或發送查詢'
     Check ($list.Items.Count -eq 1 -and $apiList.Items.Count -eq 1 -and @(Get-CodexAccountItems).Count -eq 2) '混合帳號分開顯示且共用讀取入口保留全部帳號'
     $subscriptionPath=[string]$list.Items[0].Tag
     $apiList.Items[0].Selected=$true
@@ -168,11 +178,30 @@ try {
     Invoke-BudgetDialog 'save'
     $settings=Read-CodexBillingSettings $records[0].Key
     Check ($settings.AdminKey -eq 'synthetic-ui-admin' -and $settings.Budget -eq 50 -and $settings.ResetDay -eq 18 -and $settings.ResetHour -eq 9 -and $settings.ResetMinute -eq 45) '介面儲存 Admin key、每月預算與重置日期時間'
+    Check (!$script:QuotaJobs.Count -and !$script:NextBillingReset -and $apiList.Items[0].SubItems[5].Text -eq '尚未查詢') '儲存預算不觸發費用查詢'
+    $refresh.PerformClick()
+    Check (!$script:SentKeys.Count -and $script:QuotaJobs.Count -eq 2 -and $apiList.Items[0].SubItems[5].Text -eq '等待查詢…') '手動重新整理僅排入訂閱及已設定預算的帳號'
+    $before = [Diagnostics.Stopwatch]::GetTimestamp()
+    Start-NextQuotaQuery
+    $after = [Diagnostics.Stopwatch]::GetTimestamp()
+    $frequency = [Diagnostics.Stopwatch]::Frequency
+    Check ($script:NextQuotaStart -ge $before + 3*$frequency -and $script:NextQuotaStart -le $after + 6*$frequency) '下次發送間隔在 3 至 6 秒內'
     Update-QuotaResults
-    Check ($apiList.Items[0].SubItems[2].Text -eq 'USD 7.25' -and $apiList.Items[0].SubItems[3].Text -eq '估 USD 42.75 (85.5%)') '非同步費用查詢立即顯示本期支出與預算剩餘'
+    Start-NextQuotaQuery
+    $statuses = @(Get-CodexAccountItems | ForEach-Object { $_.SubItems[5].Text })
+    Check ($script:SentKeys.Count -eq 1 -and $script:QuotaJobs.Count -eq 1 -and $statuses -contains '等待查詢…' -and ($statuses -match '13:00:').Count -eq 1) '第一筆完成即顯示個別時間，第二筆仍等待發送'
+    $script:NextQuotaStart = 0
+    Start-NextQuotaQuery
+    Update-QuotaResults
+    Check ($script:SentKeys.Count -eq 2 -and !$script:QuotaJobs.Count -and $list.Items[0].SubItems[5].Text -eq '已更新 13:00:12' -and $apiList.Items[0].SubItems[5].Text -eq '已更新（估算） 13:00:20') '訂閱及 API key 分別顯示自己的回應時間'
+    Check ($apiList.Items[0].SubItems[2].Text -eq 'USD 7.25' -and $apiList.Items[0].SubItems[3].Text -eq '估 USD 42.75 (85.5%)') '非同步費用查詢顯示本期支出與預算剩餘'
     Save-UiPreview $form 'api-budget-list.png'
+    $list.Items[0].Selected=$true
+    $switch.PerformClick()
+    Check ($list.Items[0].SubItems[5].Text -eq '已更新 13:00:12' -and $apiList.Items[0].SubItems[5].Text -eq '已更新（估算） 13:00:20' -and $apiList.Items[0].SubItems[2].Text -eq 'USD 7.25' -and !$script:QuotaJobs.Count) '切換後從磁碟還原訂閱與費用，不重查'
     $apiList.Items[0].Selected=$true
     Invoke-BudgetDialog 'retain'
+    Check ($apiList.Items[0].SubItems[5].Text -eq '尚未查詢' -and $list.Items[0].SubItems[5].Text -eq '已更新 13:00:12') '修改預算只清除該筆費用記錄'
     Check ((Read-CodexBillingSettings $records[0].Key).AdminKey -eq 'synthetic-ui-admin' -and (Read-CodexBillingSettings $records[0].Key).Budget -eq 60) '修改預算時留白保留原 Admin key'
     $apiList.Items[0].Selected=$true
     Invoke-BudgetDialog 'clear'
@@ -205,14 +234,47 @@ try {
     $script:CurrentGuildProduct = 'Antigravity'
     Update-GuildView
     Check (!$script:BtnGuildApiKey.Visible) 'Antigravity 公會視圖隱藏新增 API key'
+    Initialize-AGCredential
+    $agBytes=$script:Utf8.GetBytes('{"id_token_email":"ag@example.invalid","auth_method":"oauth","token":{"access_token":"synthetic-ag"}}')
+    Save-AGBackup @{ Entry=@{ Blob=$agBytes; Persist=2 } } '測試 AG' ''
+    Refresh-AGAccounts
+    Check ($agList.Items[0].SubItems[5].Text -eq '尚未查詢' -and !$script:AGQuotaJobs.Count -and !$script:QuotaJobs.Count) '載入兩分頁不會自動發送'
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    $guildRefresh = $script:VanguardPanel.Controls | Where-Object { $_.Text -eq '刷新額度' }
+    $script:BtnGuildCodex.PerformClick()
+    $guildRefresh.PerformClick()
+    $codexGeneration = $script:QuotaGeneration
+    $script:BtnGuildAG.PerformClick()
+    $guildRefresh.PerformClick()
+    Check ($script:QuotaGeneration -eq $codexGeneration -and $script:QuotaJobs.Count -eq 2 -and $script:AGQuotaJobs.Count -eq 1) '公會刷新只替換所選產品的排程，未設定預算的 API key 不佔用間隔'
+    $oldPending = $script:QuotaJobs[1].Cancellation.Token
+    Start-NextQuotaQuery
+    Update-QuotaResults
+    Refresh-Accounts -QueryQuota
+    Start-NextQuotaQuery
+    Check ($oldPending.IsCancellationRequested -and $script:SentKeys.Count -eq 1) '重新整理取消待查帳號且不重設發送間隔'
+    $script:NextQuotaStart = 0
+    Start-NextQuotaQuery
+    Update-AGQuotaResults
+    Start-NextQuotaQuery
+    Check ($script:SentKeys.Count -eq 2 -and $script:SentKeys[1] -eq $agList.Items[0].Name -and !$script:AGQuotaJobs.Count) '兩分頁依排入順序共用間隔，逾時未處理的排程也只發一筆'
+    Check ($agList.Items[0].SubItems[5].Text -eq '稍後重試') '查詢失敗保留錯誤狀態且不顯示更新時間'
+    $script:NextQuotaStart = 0
+    Start-NextQuotaQuery
+    Update-QuotaResults
+    Check ($script:SentKeys.Count -eq 3 -and $script:QuotaJobs.Count -eq 1) '前一帳號查詢失敗仍可繼續逐筆查詢'
     $manage = $script:RosterPanel.Controls | Where-Object { $_.Text -eq '管理／刪除帳號' }
     $manage.PerformClick()
     Check ($tabs.SelectedTab -eq $agTab -and $script:CurrentViewMode -eq 'Classic') '公會管理入口返回對應產品清單'
-    'PASS: WinForms 獨立表格、預算與金額更新、公會兩個訂閱加一個 API key（訂閱或 API key 使用中）的全部帳號顯示；全程合成資料與模擬費用。'
+    $agRefresh.PerformClick()
+    Check ($script:AGQuotaJobs.Count -eq 1 -and $agList.Items[0].SubItems[5].Text -eq '等待查詢…') '傳統 Antigravity 分頁可手動排入查詢'
+    'PASS: WinForms 啟動只載入帳號、手動查詢與個別更新時間、預算與金額、公會帳號顯示、跨分頁 3 至 6 秒間隔與取消。全程合成資料與模擬請求。'
 } finally {
     if ($script:MotionTimer) { $script:MotionTimer.Stop(); $script:MotionTimer.Dispose() }
     if ($quotaTimer) { $quotaTimer.Stop(); $quotaTimer.Dispose() }
     Stop-QuotaQueries
+    Stop-AGQuotaQueries
     if ($form) { $form.Dispose() }
     if ($appIcon) { $appIcon.Dispose() }
     if ($script:AppIconBig) { $script:AppIconBig.Dispose() }

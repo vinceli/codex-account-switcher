@@ -35,6 +35,7 @@ function Save-CodexBillingSettings([string]$Key, [string]$AdminKey, [decimal]$Bu
     Assert-CodexBillingSettings $settings
     $json = $settings | ConvertTo-Json -Compress
     $cipher = [Security.Cryptography.ProtectedData]::Protect($script:Utf8.GetBytes($json), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    Remove-QuotaSnapshot $script:StorePath $Key
     Write-Atomic (Get-CodexBillingPath $Key) $cipher
     $null = Read-CodexBillingSettings $Key
     Write-SwitcherLog 'INFO' '已儲存 API 預算設定' "Key=$Key"
@@ -125,7 +126,7 @@ function ConvertFrom-CodexCostPage($Reply, [string]$ApiKeyId, [long]$StartTime, 
     [pscustomobject]@{ Amount=$total; HasMore=$page.has_more; NextPage=[string]$page.next_page; BoundaryEstimated=$boundaryEstimated }
 }
 
-function Format-CodexBillingResult($Job, [string]$Status = '已更新（估算）') {
+function Format-CodexBillingResult($Job, [string]$Status = '已更新（估算）', $UpdatedAt = $null) {
     $detail = 'API 費用查詢未完成；不將未知用量視為零。'
     $primary='未知'; $secondary='未知'; $remaining=$null
     if ($Status -eq '已更新（估算）') {
@@ -144,7 +145,7 @@ function Format-CodexBillingResult($Job, [string]$Status = '已更新（估算�
         if ($Job.BoundaryEstimated) { $detail += "`r`n本次包含跨期日彙總，已用金額亦為估算。" }
         if ($Job.Billing.Scope -eq 'organization') { $Status='組織：' + $Status }
     }
-    [pscustomobject]@{ Plan='API key'; Primary=$primary; Secondary=$secondary; PrimaryRemaining=$null; SecondaryRemaining=$remaining; Status=$Status; Detail=$detail }
+    [pscustomobject]@{ Plan='API key'; Primary=$primary; Secondary=$secondary; PrimaryRemaining=$null; SecondaryRemaining=$remaining; Status=$Status; Detail=$detail; UpdatedAt=$UpdatedAt }
 }
 
 function Start-CodexBillingPage($Job, [string]$Page) {
@@ -176,14 +177,18 @@ function Complete-CodexBillingPage($Job) {
             Start-CodexBillingPage $Job $page.NextPage
             return $null
         }
-        return Format-CodexBillingResult $Job
+        return Format-CodexBillingResult $Job -UpdatedAt $reply.ReceivedAt
     } catch { return Format-CodexBillingResult $Job '費用格式不支援' }
 }
 
-function Start-CodexBillingQuery([string]$Key, $Item) {
+function Start-CodexBillingQuery([string]$Key, $Item, [switch]$LoadOnly) {
     try { $settings=Read-CodexBillingSettings $Key }
     catch { $Item.SubItems[5].Text='預算設定損壞'; $Item.ToolTipText=$_.Exception.Message; return }
     if (!$settings) { $Item.ToolTipText='請選取此帳號，點「API 預算設定」設定 Admin API key 與每月預算。'; return }
+    if ($LoadOnly) {
+        $Item.SubItems[2].Text='—'; $Item.SubItems[3].Text='—'; $Item.SubItems[5].Text='尚未查詢'
+        return
+    }
     $now = [DateTimeOffset]::UtcNow
     $period = Get-CodexBillingPeriod $settings $now
     if (!$script:NextBillingReset -or $period.End -lt $script:NextBillingReset) { $script:NextBillingReset=$period.End }
@@ -192,13 +197,12 @@ function Start-CodexBillingQuery([string]$Key, $Item) {
         $script:NextBillingReset=$now.AddSeconds(1)
         return
     }
-    $Item.SubItems[2].Text='查詢中…'; $Item.SubItems[3].Text='查詢中…'; $Item.SubItems[5].Text='費用查詢中…'
-    $job = [pscustomobject]@{ Kind='Billing'; Key=$Key; Generation=$script:QuotaGeneration; Billing=$settings; Period=$period; QueriedAt=$now
+    $Item.SubItems[2].Text='—'; $Item.SubItems[3].Text='—'; $Item.SubItems[5].Text='等待查詢…'
+    $job = [pscustomobject]@{ Kind='Billing'; Key=$Key; Generation=$script:QuotaGeneration; Order=(++$script:QuotaOrder)
+        Billing=$settings; Period=$period; QueriedAt=$null
         Cancellation=(New-Object Threading.CancellationTokenSource); Task=$null; Total=[decimal]0; PageCount=0
         Cursors=(New-Object 'Collections.Generic.HashSet[string]'); BoundaryEstimated=$false }
-    Start-CodexBillingPage $job ''
     $script:QuotaJobs += $job
-    $script:QuotaQueryStarted = $true
 }
 
 function Update-CodexBillingCycles {
@@ -265,7 +269,11 @@ function Show-CodexBillingDialog([string]$Path) {
     })
     $clear=New-Object Windows.Forms.Button
     $clear.Text='移除預算與 Admin key'; $clear.SetBounds(18, 438, 190, 32); $clear.Enabled=($null -ne $settings)
-    $clear.Add_Click({ [IO.File]::Delete((Get-CodexBillingPath $record.Key)); $dialog.DialogResult='OK' })
+    $clear.Add_Click({
+        Remove-QuotaSnapshot $script:StorePath $record.Key
+        [IO.File]::Delete((Get-CodexBillingPath $record.Key))
+        $dialog.DialogResult='OK'
+    })
     $cancel=New-Object Windows.Forms.Button
     $cancel.Text='取消'; $cancel.SetBounds(490, 438, 90, 32); $cancel.DialogResult='Cancel'
     $dialog.AcceptButton=$ok; $dialog.CancelButton=$cancel

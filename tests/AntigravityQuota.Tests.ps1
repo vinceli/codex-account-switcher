@@ -4,7 +4,7 @@ $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $sourceRoot 'CodexAccountSwitcher.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw '主程式語法錯誤' }
 foreach ($statement in $ast.EndBlock.Statements) {
-    if ($statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $statement.Name -in @('Format-QuotaWindow','Get-QuotaColor')) {
+    if ($statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $statement.Name -in @('Format-QuotaWindow','Get-QuotaColor','Format-QuotaStatus','Save-QuotaSnapshot')) {
         . ([scriptblock]::Create($statement.Extent.Text))
     }
 }
@@ -88,7 +88,6 @@ $cancel = New-Object Threading.CancellationTokenSource
 $versionSandbox = Join-Path ([IO.Path]::GetTempPath()) ('AGQuotaClientTest-' + [guid]::NewGuid().ToString('N'))
 $form = New-Object Windows.Forms.Form
 $agList = New-Object Windows.Forms.ListView
-$agLastQueryLabel = New-Object Windows.Forms.Label
 try {
     $handler = New-Object AGQuotaTestHandler
     $handler.Quota = $summaryJson; $handler.Models = $modelsJson
@@ -182,7 +181,8 @@ try {
     $null = $task.GetAwaiter().GetResult()
     $script:AGQuotaJobs = @([pscustomobject]@{ Key='A'; Generation=0; Cancellation=$jobCancel; Task=$task })
     Update-AGQuotaResults
-    Check ($agList.Items['A'].SubItems[1].Text -eq 'Pro' -and $agList.Items['A'].SubItems[2].Text -match '^G 50%.* / C 80%.*' -and $agList.Items['A'].SubItems[5].Text -eq '已更新' -and $agList.Items['B'].SubItems[1].Text -eq 'waiting') '移除名稱欄後仍依帳號 Key 更新正確的方案、雙組額度及狀態欄'
+    $expectedStatus = '已更新 ' + $task.Result.ReceivedAt.ToLocalTime().ToString('HH:mm:ss')
+    Check ($agList.Items['A'].SubItems[1].Text -eq 'Pro' -and $agList.Items['A'].SubItems[2].Text -match '^G 50%.* / C 80%.*' -and $agList.Items['A'].SubItems[5].Text -eq $expectedStatus -and $agList.Items['B'].SubItems[1].Text -eq 'waiting') '依帳號 Key 更新正確的方案、雙組額度及回應時間'
     $staleCancel = New-Object Threading.CancellationTokenSource
     $script:AGQuotaJobs = @([pscustomobject]@{ Key='B'; Generation=-1; Cancellation=$staleCancel; Task=$task })
     Update-AGQuotaResults
@@ -194,7 +194,7 @@ try {
     'PASS: Antigravity 雙組額度、Argon 停用與排除、重置時間、來源隔離、缺漏與零額度、非同步欄位更新及取消。全程合成資料與模擬 HTTP。'
 } finally {
     $cancel.Dispose()
-    $form.Dispose(); $agList.Dispose(); $agLastQueryLabel.Dispose()
+    $form.Dispose(); $agList.Dispose()
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if ((Test-Path -LiteralPath $versionSandbox) -and [IO.Path]::GetFullPath($versionSandbox).StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $versionSandbox -Leaf) -like 'AGQuotaClientTest-*') {
         Remove-Item -LiteralPath $versionSandbox -Recurse -Force

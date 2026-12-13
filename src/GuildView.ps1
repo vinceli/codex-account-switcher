@@ -336,8 +336,8 @@ function Initialize-GuildView {
     $btnRefresh.ForeColor = [Drawing.Color]::White
     $btnRefresh.Cursor = [Windows.Forms.Cursors]::Hand
     $btnRefresh.Add_Click({
-        if ($script:CurrentGuildProduct -eq 'Antigravity') { Invoke-Action { Refresh-AGAccounts } }
-        else { Invoke-Action { Refresh-Accounts } }
+        if ($script:CurrentGuildProduct -eq 'Antigravity') { Invoke-Action { Refresh-AGAccounts -QueryQuota } }
+        else { Invoke-Action { Refresh-Accounts -QueryQuota } }
     })
     $script:VanguardPanel.Controls.Add($btnRefresh)
 

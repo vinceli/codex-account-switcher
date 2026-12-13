@@ -200,7 +200,7 @@ namespace AntigravitySwitcher {
 }
 
 function ConvertFrom-AGQuotaReply($Reply) {
-    $result = [pscustomobject]@{ Plan='—'; FiveHour='未知'; Weekly='未知'; FiveHourRemaining=$null; WeeklyRemaining=$null; Status='查詢失敗'; Detail='' }
+    $result = [pscustomobject]@{ Plan='—'; FiveHour='未知'; Weekly='未知'; FiveHourRemaining=$null; WeeklyRemaining=$null; Status='查詢失敗'; Detail=''; UpdatedAt=$null }
     if ($Reply.Status -ne 'OK') {
         $result.Status = switch ($Reply.Status) {
             { $_ -in @('HTTP 401','Refresh HTTP 400','Refresh HTTP 401') } { '需重新授權'; break }
@@ -318,28 +318,32 @@ function ConvertFrom-AGQuotaReply($Reply) {
         $complete = @('gemini-5h','gemini-weekly','3p-5h','3p-weekly' | Where-Object { !$buckets.ContainsKey($_) }).Count -eq 0
         $result.Status = if ($complete) { '已更新' } else { '已更新／部分額度' }
         $result.Detail = $lines -join "`r`n"
+        $result.UpdatedAt = $Reply.ReceivedAt
     } catch { $result.Status='格式不支援'; $result.Detail='服務回傳格式無法辨識。' }
     return $result
 }
 
 $script:AGQuotaJobs = @()
 $script:AGQuotaGeneration = 0
-$script:AGQuotaQueryStarted = $false
 
 function Stop-AGQuotaQueries {
     $script:AGQuotaGeneration++
-    $script:AGQuotaQueryStarted = $false
     foreach ($job in $script:AGQuotaJobs) { $job.Cancellation.Cancel(); $job.Cancellation.Dispose() }
     $script:AGQuotaJobs = @()
 }
 
 function Start-AGQuotaQuery([byte[]]$Bytes, [string]$Key) {
     $auth = $script:Utf8.GetString($Bytes) | ConvertFrom-Json
+    $script:AGQuotaJobs += [pscustomobject]@{
+        Kind='Antigravity'; Key=$Key; Generation=$script:AGQuotaGeneration; Order=(++$script:QuotaOrder)
+        Request=@{ AccessToken=$auth.token.access_token; RefreshToken=$auth.token.refresh_token }
+        Cancellation=(New-Object Threading.CancellationTokenSource); Task=$null
+    }
+}
+
+function Start-AGQuotaRequest($Job) {
     $binary = Join-Path $env:LOCALAPPDATA 'Programs\Antigravity\resources\bin\language_server.exe'
-    $cancel = New-Object Threading.CancellationTokenSource
-    $task = [AntigravitySwitcher.QuotaClient]::Fetch([string]$auth.token.access_token, [string]$auth.token.refresh_token, $binary, $cancel.Token, $null)
-    $script:AGQuotaJobs += [pscustomobject]@{ Key=$Key; Generation=$script:AGQuotaGeneration; Cancellation=$cancel; Task=$task }
-    $script:AGQuotaQueryStarted = $true
+    $Job.Task = [AntigravitySwitcher.QuotaClient]::Fetch([string]$Job.Request.AccessToken, [string]$Job.Request.RefreshToken, $binary, $Job.Cancellation.Token, $null)
 }
 
 function Update-AGQuotaResults {
@@ -357,8 +361,9 @@ function Update-AGQuotaResults {
             $item.UseItemStyleForSubItems = $false
             $item.SubItems[2].ForeColor = Get-QuotaColor $quota.FiveHourRemaining
             $item.SubItems[3].ForeColor = Get-QuotaColor $quota.WeeklyRemaining
-            $item.SubItems[5].Text = $quota.Status
+            $item.SubItems[5].Text = Format-QuotaStatus $quota
             $item.ToolTipText = $quota.Detail
+            Save-QuotaSnapshot $script:AGStorePath $item $quota
             $hasUpdates = $true
         } catch {
             if ($agList.Items.ContainsKey($job.Key)) { $agList.Items[$job.Key].SubItems[5].Text = '查詢失敗' }
@@ -368,14 +373,9 @@ function Update-AGQuotaResults {
             $script:AGQuotaJobs = @($script:AGQuotaJobs | Where-Object { $_ -ne $job })
         }
     }
-    $finishedAll = ($script:AGQuotaQueryStarted -and !$script:AGQuotaJobs.Count)
-    if ($finishedAll) {
-        $agLastQueryLabel.Text = '最後查詢：' + (Get-Date).ToString('HH:mm:ss')
-        $script:AGQuotaQueryStarted = $false
-    }
-    if ($hasUpdates -or $finishedAll) {
+    if ($hasUpdates) {
         if (Get-Command 'Sync-WebDashboardAccounts' -ErrorAction SilentlyContinue) { Sync-WebDashboardAccounts }
-        if ($hasUpdates -and (Get-Command 'Update-GuildView' -ErrorAction SilentlyContinue)) { Update-GuildView }
+        if (Get-Command 'Update-GuildView' -ErrorAction SilentlyContinue) { Update-GuildView }
     }
 }
 
