@@ -762,7 +762,7 @@
       const host = systemStatus.remote_host || '192.168.1.195';
       const user = systemStatus.remote_user || 'vince';
       const confirmMsg = product === 'antigravity'
-        ? `確定要將 Antigravity 帳號「${name}」部署至 Linux 副機 (${host}) 嗎？\n\n主機將檢查副機 GNOME Keyring 解鎖狀態、停止副機 Antigravity Desktop（不影響 IDE）、寫入 gemini:antigravity 憑證並讀回驗證後重新啟動。`
+        ? `確定要將 Antigravity 帳號「${name}」部署至 Linux 副機 (${host}) 嗎？\n\n請先儲存工作，執行中的任務可能中斷。主機會檢查 GNOME Keyring，透過 SSH 關閉副機的 Antigravity IDE、CLI 和 Desktop。寫入並驗證憑證後，只重新啟動 Desktop。`
         : `確定要將 Codex 帳號「${name}」部署至 Linux 副機 (${host}) 嗎？\n\n主機將透過安全 SSH 通道替換 ${systemStatus.remote_codex_path || '~/.codex/auth.json'} 憑證，並自動重新啟動副機的 Codex Desktop。`;
 
       if (!confirm(confirmMsg)) {

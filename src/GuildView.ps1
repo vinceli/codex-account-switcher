@@ -9,6 +9,7 @@ $script:GuildImageCache = @{}
 $script:CurrentVanguardPose = 'energetic'
 $script:MotionFrame = 0
 $script:LastGuildFingerprint = ''
+$script:CurrentVanguardKey = ''
 $script:RosterCardControls = @()
 
 function Enable-DoubleBuffering($Control) {
@@ -91,13 +92,29 @@ function Show-GuildInputDialog([string]$Prompt, [string]$Title, [string]$Default
 
 function Get-UiPreference {
     $prefFile = Join-Path $script:StorePath 'ui-pref.json'
-    $pref = [ordered]@{ ViewMode = 'Classic'; EnableSmartRotate = $true; GuildProduct = 'Codex' }
+    $pref = [ordered]@{
+        ViewMode = 'Classic'
+        EnableSmartRotate = $true
+        GuildProduct = 'Codex'
+        CodexWakeupModel = 'gpt-6-luna'
+        AntigravityWakeupModel = 'gemini-helium-low'
+        AntigravityModelCache = @()
+    }
     if (Test-Path -LiteralPath $prefFile) {
         try {
             $json = [IO.File]::ReadAllText($prefFile, $script:Utf8) | ConvertFrom-Json
             if ($json.ViewMode -in @('Classic', 'Guild')) { $pref.ViewMode = $json.ViewMode }
             if ($null -ne $json.EnableSmartRotate) { $pref.EnableSmartRotate = [bool]$json.EnableSmartRotate }
             if ($json.GuildProduct -in @('Codex', 'Antigravity')) { $pref.GuildProduct = $json.GuildProduct }
+            if ($null -ne $json.CodexWakeupModel -and ![string]::IsNullOrWhiteSpace([string]$json.CodexWakeupModel)) {
+                $pref.CodexWakeupModel = ([string]$json.CodexWakeupModel).Trim()
+            }
+            if ($null -ne $json.AntigravityWakeupModel -and ![string]::IsNullOrWhiteSpace([string]$json.AntigravityWakeupModel)) {
+                $pref.AntigravityWakeupModel = ([string]$json.AntigravityWakeupModel).Trim()
+            }
+            if ($null -ne $json.AntigravityModelCache) {
+                $pref.AntigravityModelCache = @($json.AntigravityModelCache | ForEach-Object { [string]$_ } | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+            }
         } catch { }
     }
     return $pref
@@ -253,6 +270,22 @@ function Initialize-GuildView {
     })
     $script:GuildPanel.Controls.Add($script:ChkSmartRotate)
 
+    $script:GuildToolTip = New-Object Windows.Forms.ToolTip
+    $script:BtnGuildModelSettings = New-Object Windows.Forms.Button
+    $script:BtnGuildModelSettings.Text = '模型設定'
+    $script:BtnGuildModelSettings.SetBounds(832, 10, 95, 30)
+    $script:BtnGuildModelSettings.FlatStyle = 'Flat'
+    $script:BtnGuildModelSettings.BackColor = [Drawing.Color]::FromArgb(30, 41, 59)
+    $script:BtnGuildModelSettings.ForeColor = [Drawing.Color]::FromArgb(226, 232, 240)
+    $script:BtnGuildModelSettings.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 9, [Drawing.FontStyle]::Bold)
+    $script:BtnGuildModelSettings.Cursor = [Windows.Forms.Cursors]::Hand
+    $script:BtnGuildModelSettings.Add_Click({
+        if (Get-Command 'Show-WakeupModelSettingsDialog' -ErrorAction SilentlyContinue) {
+            Show-WakeupModelSettingsDialog
+        }
+    })
+    $script:GuildPanel.Controls.Add($script:BtnGuildModelSettings)
+
     # 公會視圖內的「切換傳統清單」按鈕
     $btnReturnClassic = New-Object Windows.Forms.Button
     $btnReturnClassic.Text = '切換為傳統清單 (Classic)'
@@ -285,12 +318,79 @@ function Initialize-GuildView {
     $script:VanguardPic.BackColor = [Drawing.Color]::FromArgb(20, 33, 61)
     $script:VanguardPanel.Controls.Add($script:VanguardPic)
 
-    $script:VanguardName = New-Object Windows.Forms.Label
-    $script:VanguardName.SetBounds(15, 190, 405, 26)
-    $script:VanguardName.ForeColor = [Drawing.Color]::White
-    $script:VanguardName.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 13, [Drawing.FontStyle]::Bold)
-    $script:VanguardName.TextAlign = 'MiddleCenter'
-    $script:VanguardPanel.Controls.Add($script:VanguardName)
+    $script:VanguardName = New-Object Windows.Forms.Label
+    $script:VanguardName.SetBounds(28, 190, 320, 26)
+    $script:VanguardName.ForeColor = [Drawing.Color]::White
+    $script:VanguardName.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 13, [Drawing.FontStyle]::Bold)
+    $script:VanguardName.TextAlign = 'MiddleCenter'
+    $script:VanguardPanel.Controls.Add($script:VanguardName)
+
+    $script:BtnVanguardAutoHi = New-Object Windows.Forms.Button
+    $script:BtnVanguardAutoHi.Text = ''
+    $script:BtnVanguardAutoHi.SetBounds(352, 189, 32, 28)
+    $script:BtnVanguardAutoHi.FlatStyle = 'Flat'
+    $script:BtnVanguardAutoHi.FlatAppearance.BorderSize = 1
+    $script:BtnVanguardAutoHi.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(100, 116, 139)
+    $script:BtnVanguardAutoHi.BackColor = [Drawing.Color]::FromArgb(30, 41, 59)
+    $script:BtnVanguardAutoHi.Cursor = [Windows.Forms.Cursors]::Hand
+    $script:BtnVanguardAutoHi.Add_Paint({
+        param($sender, $e)
+        if (Get-Command 'Draw-AutoScheduleIcon' -ErrorAction SilentlyContinue) {
+            $isAg = ($script:CurrentGuildProduct -eq 'Antigravity')
+            $sched = if ($script:CurrentVanguardKey -and (Get-Command 'Get-AccountAutoWakeupSchedule' -ErrorAction SilentlyContinue)) {
+                Get-AccountAutoWakeupSchedule $script:CurrentVanguardKey -Antigravity:$isAg
+            } else { $null }
+            $active = ($null -ne $sched)
+            $busy = ($active -and $sched.State -in @('SendingHi','WaitingQuota'))
+            $color = if ($busy) { [Drawing.Color]::FromArgb(245, 158, 11) }
+                     elseif ($active) { [Drawing.Color]::FromArgb(16, 185, 129) }
+                     else { [Drawing.Color]::FromArgb(148, 163, 184) }
+            $rect = New-Object Drawing.Rectangle(5, 4, ($sender.Width - 10), ($sender.Height - 8))
+            Draw-AutoScheduleIcon $e.Graphics $rect $color $active $false $busy
+        }
+    })
+    $script:BtnVanguardAutoHi.Add_Click({
+        if (!$script:CurrentVanguardKey) { return }
+        $isAg = ($script:CurrentGuildProduct -eq 'Antigravity')
+        $targetItem = if ($isAg) {
+            if ($agList.Items.ContainsKey($script:CurrentVanguardKey)) { $agList.Items[$script:CurrentVanguardKey] }
+        } elseif ($list.Items.ContainsKey($script:CurrentVanguardKey)) {
+            $list.Items[$script:CurrentVanguardKey]
+        }
+        if ($targetItem -and (Get-Command 'Toggle-AccountAutoWakeup' -ErrorAction SilentlyContinue)) {
+            $null = Toggle-AccountAutoWakeup $targetItem -Antigravity:$isAg
+        }
+    })
+    $script:VanguardPanel.Controls.Add($script:BtnVanguardAutoHi)
+
+    $script:BtnVanguardSendHi = New-Object Windows.Forms.Button
+    $script:BtnVanguardSendHi.Text = ''
+    $script:BtnVanguardSendHi.SetBounds(388, 189, 32, 28)
+    $script:BtnVanguardSendHi.FlatStyle = 'Flat'
+    $script:BtnVanguardSendHi.FlatAppearance.BorderSize = 1
+    $script:BtnVanguardSendHi.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(56, 189, 248)
+    $script:BtnVanguardSendHi.BackColor = [Drawing.Color]::FromArgb(30, 41, 59)
+    $script:BtnVanguardSendHi.Cursor = [Windows.Forms.Cursors]::Hand
+    $script:BtnVanguardSendHi.Add_Paint({
+        param($sender, $e)
+        if (Get-Command 'Draw-PaperPlaneIcon' -ErrorAction SilentlyContinue) {
+            $rect = New-Object Drawing.Rectangle(5, 4, ($sender.Width - 10), ($sender.Height - 8))
+            Draw-PaperPlaneIcon $e.Graphics $rect ([Drawing.Color]::FromArgb(56, 189, 248)) $false (!$sender.Enabled)
+        }
+    })
+    $script:BtnVanguardSendHi.Add_Click({
+        if (!$script:CurrentVanguardKey) { return }
+        $isAg = ($script:CurrentGuildProduct -eq 'Antigravity')
+        $targetItem = if ($isAg) {
+            if ($agList.Items.ContainsKey($script:CurrentVanguardKey)) { $agList.Items[$script:CurrentVanguardKey] }
+        } elseif ($list.Items.ContainsKey($script:CurrentVanguardKey)) {
+            $list.Items[$script:CurrentVanguardKey]
+        }
+        if ($targetItem -and (Get-Command 'Start-AccountWakeup' -ErrorAction SilentlyContinue)) {
+            Start-AccountWakeup $targetItem -Antigravity:$isAg
+        }
+    })
+    $script:VanguardPanel.Controls.Add($script:BtnVanguardSendHi)
 
     $script:VanguardMeta = New-Object Windows.Forms.Label
     $script:VanguardMeta.SetBounds(15, 218, 405, 20)
@@ -323,9 +423,26 @@ function Initialize-GuildView {
     $script:VanguardBar2Lbl.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 9)
     $script:VanguardPanel.Controls.Add($script:VanguardBar2Lbl)
 
-    $script:VanguardBar2 = New-Object Windows.Forms.ProgressBar
+    $script:VanguardBar2 = New-Object Windows.Forms.ProgressBar
     $script:VanguardBar2.SetBounds(25, 354, 385, 16)
-    $script:VanguardPanel.Controls.Add($script:VanguardBar2)
+    $script:VanguardPanel.Controls.Add($script:VanguardBar2)
+
+    $vanguardDblClick = {
+        param($sender, $e)
+        if ($e.Button -ne [Windows.Forms.MouseButtons]::Left -or !$script:CurrentVanguardKey) { return }
+        $isAg = ($script:CurrentGuildProduct -eq 'Antigravity')
+        $targetItem = if ($isAg) {
+            if ($agList.Items.ContainsKey($script:CurrentVanguardKey)) { $agList.Items[$script:CurrentVanguardKey] }
+        } elseif ($list.Items.ContainsKey($script:CurrentVanguardKey)) {
+            $list.Items[$script:CurrentVanguardKey]
+        } elseif ($apiList.Items.ContainsKey($script:CurrentVanguardKey)) {
+            $apiList.Items[$script:CurrentVanguardKey]
+        }
+        if ($targetItem) { Request-AccountQuota $targetItem -Antigravity:$isAg }
+    }
+    foreach ($ctrl in @($script:VanguardPanel, $script:VanguardPic, $script:VanguardName, $script:VanguardMeta, $script:VanguardStatus, $script:VanguardBar1Lbl, $script:VanguardBar2Lbl)) {
+        $ctrl.Add_MouseDoubleClick($vanguardDblClick)
+    }
 
     # 先鋒操作按鈕
     $btnRefresh = New-Object Windows.Forms.Button
@@ -556,9 +673,14 @@ function Update-GuildView {
     $isAg = ($script:CurrentGuildProduct -eq 'Antigravity')
     $items = if ($isAg) { @($agList.Items) } else { @(Get-CodexAccountItems) }
 
-    # 計算資料指紋 (Dirty check) 防止非必要的頻繁重繪與閃爍
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.Append("$($script:CurrentGuildProduct)|$($items.Count)|$($script:EnableSmartRotate)")
+    $wakeupActiveKeys = if ($script:WakeupJobs) { ($script:WakeupJobs | ForEach-Object { "$($_.Product):$($_.Key)" }) -join ',' } else { '' }
+    $autoScheduleSig = if ($script:AutoWakeupSchedules -and $script:AutoWakeupSchedules.Count -gt 0) {
+        ($script:AutoWakeupSchedules.Values | Sort-Object Product, Key | ForEach-Object { "$($_.Product):$($_.Key):$($_.State):$($_.NextSendAt.ToUnixTimeSeconds())" }) -join ','
+    } else { '' }
+    $modelText = if (Get-Command 'Get-WakeupModelDisplayText' -ErrorAction SilentlyContinue) { Get-WakeupModelDisplayText -Antigravity:$isAg } else { '' }
+    # 計算資料指紋 (Dirty check) 防止非必要的頻繁重繪與閃爍
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append("$($script:CurrentGuildProduct)|$($items.Count)|$($script:EnableSmartRotate)|$wakeupActiveKeys|$autoScheduleSig|$modelText")
     foreach ($it in $items) {
         [void]$sb.Append("||$($it.Text)|$($it.SubItems[0].Text)|$($it.SubItems[1].Text)|$($it.SubItems[2].Text)|$($it.SubItems[3].Text)|$($it.SubItems[4].Text)|$($it.SubItems[5].Text)")
     }
@@ -586,9 +708,45 @@ function Update-GuildView {
     $standbyItems = @($items | Where-Object { $_.SubItems[4].Text -ne '目前' })
 
     # 更新主將卡片
+    $script:CurrentVanguardKey = if ($activeItem) { [string]$activeItem.Name } else { '' }
     if ($activeItem) {
         $script:VanguardName.Text = $activeItem.Text
-        $script:VanguardMeta.Text = $activeItem.SubItems[1].Text
+        $script:VanguardMeta.Text = $activeItem.SubItems[1].Text
+        $isVanguardApiKey = (!$isAg -and $activeItem.SubItems[1].Text -eq 'API key')
+        if ($script:BtnVanguardAutoHi) {
+            $script:BtnVanguardAutoHi.Visible = !$isVanguardApiKey
+            $vSched = if (!$isVanguardApiKey -and (Get-Command 'Get-AccountAutoWakeupSchedule' -ErrorAction SilentlyContinue)) {
+                Get-AccountAutoWakeupSchedule ([string]$activeItem.Name) -Antigravity:$isAg
+            } else { $null }
+            $vActive = ($null -ne $vSched)
+            $vBusy = ($vActive -and $vSched.State -in @('SendingHi','WaitingQuota'))
+            $script:BtnVanguardAutoHi.FlatAppearance.BorderColor = if ($vBusy) { [Drawing.Color]::FromArgb(245, 158, 11) }
+                                                                   elseif ($vActive) { [Drawing.Color]::FromArgb(16, 185, 129) }
+                                                                   else { [Drawing.Color]::FromArgb(100, 116, 139) }
+            $script:BtnVanguardAutoHi.BackColor = if ($vBusy) { [Drawing.Color]::FromArgb(69, 44, 15) }
+                                                  elseif ($vActive) { [Drawing.Color]::FromArgb(6, 78, 59) }
+                                                  else { [Drawing.Color]::FromArgb(30, 41, 59) }
+            if ($script:GuildToolTip) {
+                $autoTip = if ($vActive) {
+                    $nextT = Format-AutoWakeupNextTime $vSched.NextSendAt
+                    "自動發送 hi 已啟動｜下次預計 $nextT（點擊關閉）"
+                } else {
+                    '啟動自動發送 hi（5h 重置後 1 分鐘自動發送並查詢；重啟關閉）'
+                }
+                $script:GuildToolTip.SetToolTip($script:BtnVanguardAutoHi, $autoTip)
+            }
+            $script:BtnVanguardAutoHi.Invalidate()
+        }
+        if ($script:BtnVanguardSendHi) {
+            $script:BtnVanguardSendHi.Visible = !$isVanguardApiKey
+            $vanguardBusy = if (Get-Command 'Test-WakeupInFlight' -ErrorAction SilentlyContinue) { Test-WakeupInFlight ([string]$activeItem.Name) -Antigravity:$isAg } else { $false }
+            $script:BtnVanguardSendHi.Enabled = !$vanguardBusy
+            if ($script:GuildToolTip) {
+                $tipText = if ($vanguardBusy) { '正在發送 hi，請稍候…' } else { "發送 hi 啟動 5 小時倒數（模型：$modelText）" }
+                $script:GuildToolTip.SetToolTip($script:BtnVanguardSendHi, $tipText)
+            }
+            $script:BtnVanguardSendHi.Invalidate()
+        }
         
         $p1 = Parse-PercentFromText $activeItem.SubItems[2].Text
         $p2 = Parse-PercentFromText $activeItem.SubItems[3].Text
@@ -622,7 +780,9 @@ function Update-GuildView {
         $label2 = if ($isAg) { '每週額度' } elseif ($activeItem.SubItems[1].Text -eq 'API key') { '預算剩餘估算' } else { '每週視窗用量' }
         $script:VanguardBar2Lbl.Text = "${label2}:`r`n$($activeItem.SubItems[3].Text)"
         $script:VanguardBar2.Value = if ($null -ne $p2) { [Math]::Max(0, [Math]::Min(100, [int]$p2)) } else { 0 }
-    } else {
+    } else {
+        if ($script:BtnVanguardAutoHi) { $script:BtnVanguardAutoHi.Visible = $false }
+        if ($script:BtnVanguardSendHi) { $script:BtnVanguardSendHi.Visible = $false }
         $script:VanguardName.Text = '尚無出戰主將'
         $script:VanguardMeta.Text = '尚未登入或找不到生效中的認證'
         $script:VanguardStatus.Text = '○ 等待召喚英雄'
@@ -658,11 +818,8 @@ function Update-GuildView {
         }
     }
 
-    # 依 5 小時額度由高到低排序後備英雄
-    $sortedStandby = @($standbyItems | Sort-Object {
-        $p = Parse-PercentFromText $_.SubItems[2].Text
-        if ($null -ne $p) { $p } else { -1 }
-    } -Descending)
+    # 維持固定帳號排序，不依額度動態重排後備英雄
+    $sortedStandby = @($standbyItems)
 
     $script:RosterHeader.Text = "【後備英雄營地】(Standby Roster) - 共 $($sortedStandby.Count) 位後備英雄"
 
@@ -698,17 +855,87 @@ function Update-GuildView {
             $cAvatar.BackColor = [Drawing.Color]::FromArgb(30, 41, 59)
             $newCardPanel.Controls.Add($cAvatar)
 
-            $cName = New-Object Windows.Forms.Label
-            $cName.SetBounds(68, 10, 360, 20)
-            $cName.ForeColor = [Drawing.Color]::White
-            $cName.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 9.5, [Drawing.FontStyle]::Bold)
-            $newCardPanel.Controls.Add($cName)
-
-            $cMeta = New-Object Windows.Forms.Label
-            $cMeta.SetBounds(68, 34, 395, 34)
-            $cMeta.ForeColor = [Drawing.Color]::FromArgb(148, 163, 184)
-            $cMeta.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 8.5)
-            $newCardPanel.Controls.Add($cMeta)
+            $cName = New-Object Windows.Forms.Label
+            $cName.SetBounds(68, 10, 316, 20)
+            $cName.ForeColor = [Drawing.Color]::White
+            $cName.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 9.5, [Drawing.FontStyle]::Bold)
+            $newCardPanel.Controls.Add($cName)
+
+            $cMeta = New-Object Windows.Forms.Label
+            $cMeta.SetBounds(68, 34, 316, 34)
+            $cMeta.ForeColor = [Drawing.Color]::FromArgb(148, 163, 184)
+            $cMeta.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 8.5)
+            $newCardPanel.Controls.Add($cMeta)
+
+            $btnAutoHi = New-Object Windows.Forms.Button
+            $btnAutoHi.Text = ''
+            $btnAutoHi.SetBounds(390, 18, 34, 36)
+            $btnAutoHi.FlatStyle = 'Flat'
+            $btnAutoHi.FlatAppearance.BorderSize = 1
+            $btnAutoHi.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(100, 116, 139)
+            $btnAutoHi.BackColor = [Drawing.Color]::FromArgb(15, 23, 42)
+            $btnAutoHi.Cursor = [Windows.Forms.Cursors]::Hand
+            $btnAutoHi.Add_Paint({
+                param($sender, $e)
+                if (Get-Command 'Draw-AutoScheduleIcon' -ErrorAction SilentlyContinue) {
+                    $targetKey = [string]($sender.Tag)
+                    $isAgCard = ($script:CurrentGuildProduct -eq 'Antigravity')
+                    $sched = if ($targetKey -and (Get-Command 'Get-AccountAutoWakeupSchedule' -ErrorAction SilentlyContinue)) {
+                        Get-AccountAutoWakeupSchedule $targetKey -Antigravity:$isAgCard
+                    } else { $null }
+                    $active = ($null -ne $sched)
+                    $busy = ($active -and $sched.State -in @('SendingHi','WaitingQuota'))
+                    $color = if ($busy) { [Drawing.Color]::FromArgb(245, 158, 11) }
+                             elseif ($active) { [Drawing.Color]::FromArgb(16, 185, 129) }
+                             else { [Drawing.Color]::FromArgb(148, 163, 184) }
+                    $rect = New-Object Drawing.Rectangle(6, 7, ($sender.Width - 12), ($sender.Height - 14))
+                    Draw-AutoScheduleIcon $e.Graphics $rect $color $active $false $busy
+                }
+            })
+            $btnAutoHi.Add_Click({
+                $targetKey = [string]($this.Tag)
+                if (!$targetKey) { return }
+                $isAgCard = ($script:CurrentGuildProduct -eq 'Antigravity')
+                $targetItem = if ($isAgCard) {
+                    if ($agList.Items.ContainsKey($targetKey)) { $agList.Items[$targetKey] }
+                } elseif ($list.Items.ContainsKey($targetKey)) {
+                    $list.Items[$targetKey]
+                }
+                if ($targetItem -and (Get-Command 'Toggle-AccountAutoWakeup' -ErrorAction SilentlyContinue)) {
+                    $null = Toggle-AccountAutoWakeup $targetItem -Antigravity:$isAgCard
+                }
+            })
+            $newCardPanel.Controls.Add($btnAutoHi)
+
+            $btnSendHi = New-Object Windows.Forms.Button
+            $btnSendHi.Text = ''
+            $btnSendHi.SetBounds(430, 18, 34, 36)
+            $btnSendHi.FlatStyle = 'Flat'
+            $btnSendHi.FlatAppearance.BorderSize = 1
+            $btnSendHi.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(56, 189, 248)
+            $btnSendHi.BackColor = [Drawing.Color]::FromArgb(15, 23, 42)
+            $btnSendHi.Cursor = [Windows.Forms.Cursors]::Hand
+            $btnSendHi.Add_Paint({
+                param($sender, $e)
+                if (Get-Command 'Draw-PaperPlaneIcon' -ErrorAction SilentlyContinue) {
+                    $rect = New-Object Drawing.Rectangle(6, 7, ($sender.Width - 12), ($sender.Height - 14))
+                    Draw-PaperPlaneIcon $e.Graphics $rect ([Drawing.Color]::FromArgb(56, 189, 248)) $false (!$sender.Enabled)
+                }
+            })
+            $btnSendHi.Add_Click({
+                $targetKey = [string]($this.Tag)
+                if (!$targetKey) { return }
+                $isAgCard = ($script:CurrentGuildProduct -eq 'Antigravity')
+                $targetItem = if ($isAgCard) {
+                    if ($agList.Items.ContainsKey($targetKey)) { $agList.Items[$targetKey] }
+                } elseif ($list.Items.ContainsKey($targetKey)) {
+                    $list.Items[$targetKey]
+                }
+                if ($targetItem -and (Get-Command 'Start-AccountWakeup' -ErrorAction SilentlyContinue)) {
+                    Start-AccountWakeup $targetItem -Antigravity:$isAgCard
+                }
+            })
+            $newCardPanel.Controls.Add($btnSendHi)
 
             $btnSummon = New-Object Windows.Forms.Button
             $btnSummon.Text = '召喚出戰'
@@ -730,15 +957,37 @@ function Update-GuildView {
                     }
                 }
             })
-            $newCardPanel.Controls.Add($btnSummon)
-
-            $script:RosterScroll.Controls.Add($newCardPanel)
+            $newCardPanel.Controls.Add($btnSummon)
+
+            $cardDblClick = {
+                param($sender, $e)
+                if ($e.Button -ne [Windows.Forms.MouseButtons]::Left) { return }
+                $panel = if ($sender -is [Windows.Forms.Panel]) { $sender } else { $sender.Parent }
+                $key = [string]$panel.Tag
+                if (!$key) { return }
+                $isAg = ($script:CurrentGuildProduct -eq 'Antigravity')
+                $targetItem = if ($isAg) {
+                    if ($agList.Items.ContainsKey($key)) { $agList.Items[$key] }
+                } elseif ($list.Items.ContainsKey($key)) {
+                    $list.Items[$key]
+                } elseif ($apiList.Items.ContainsKey($key)) {
+                    $apiList.Items[$key]
+                }
+                if ($targetItem) { Request-AccountQuota $targetItem -Antigravity:$isAg }
+            }
+            foreach ($ctrl in @($newCardPanel, $cAvatar, $cName, $cMeta)) {
+                $ctrl.Add_MouseDoubleClick($cardDblClick)
+            }
+
+            $script:RosterScroll.Controls.Add($newCardPanel)
 
             $cardObj = [PSCustomObject]@{
                 Panel = $newCardPanel
                 Avatar = $cAvatar
                 Name = $cName
-                Meta = $cMeta
+                Meta = $cMeta
+                AutoButton = $btnAutoHi
+                SendButton = $btnSendHi
                 Button = $btnSummon
                 Pose = 'energetic'
             }
@@ -749,16 +998,63 @@ function Update-GuildView {
         for ($i = 0; $i -lt $reqCount; $i++) {
             $item = $sortedStandby[$i]
             $card = $script:RosterCardControls[$i]
-            $card.Panel.Top = 5 + ($i * 78)
-
+            $card.Panel.Top = 5 + ($i * 78)
+            $card.Panel.Tag = [string]$item.Name
+
             $p1 = Parse-PercentFromText $item.SubItems[2].Text
             $statusText = $item.SubItems[5].Text
-            $pose = Get-HeroPose $p1 $statusText
-            $card.Pose = $pose
-
-            $card.Name.Text = "$($item.Text)  ($($item.SubItems[1].Text))"
+            $pose = Get-HeroPose $p1 $statusText
+            $card.Pose = $pose
+
+            $cardSched = if (Get-Command 'Get-AccountAutoWakeupSchedule' -ErrorAction SilentlyContinue) {
+                Get-AccountAutoWakeupSchedule ([string]$item.Name) -Antigravity:$isAg
+            } else { $null }
+            $autoBadge = if ($cardSched) {
+                switch ($cardSched.State) {
+                    'SendingHi' { ' [自動發送中]' }
+                    'WaitingQuota' { ' [自動查詢中]' }
+                    default { " [自動 $(Format-AutoWakeupNextTime $cardSched.NextSendAt)]" }
+                }
+            } else { '' }
+            $statusSuffix = if ($statusText -in @('等待查詢…','查詢中…','費用查詢中…')) { " [$statusText]" } else { '' }
+            $card.Name.Text = "$($item.Text)  ($($item.SubItems[1].Text))$statusSuffix$autoBadge"
             $card.Meta.Text = if ($item.SubItems[1].Text -eq 'API key') { "本期已用金額: $($item.SubItems[2].Text) | 預算剩餘估算: $($item.SubItems[3].Text)" } else { "5h: $($item.SubItems[2].Text)  |  週: $($item.SubItems[3].Text)" }
-            $card.Button.Tag = [string]$item.Tag
+            $card.Button.Tag = [string]$item.Tag
+            if ($card.AutoButton) {
+                $isCardApiKey = (!$isAg -and $item.SubItems[1].Text -eq 'API key')
+                $card.AutoButton.Tag = [string]$item.Name
+                $card.AutoButton.Visible = !$isCardApiKey
+                $cActive = ($null -ne $cardSched)
+                $cBusy = ($cActive -and $cardSched.State -in @('SendingHi','WaitingQuota'))
+                $card.AutoButton.FlatAppearance.BorderColor = if ($cBusy) { [Drawing.Color]::FromArgb(245, 158, 11) }
+                                                              elseif ($cActive) { [Drawing.Color]::FromArgb(16, 185, 129) }
+                                                              else { [Drawing.Color]::FromArgb(100, 116, 139) }
+                $card.AutoButton.BackColor = if ($cBusy) { [Drawing.Color]::FromArgb(69, 44, 15) }
+                                             elseif ($cActive) { [Drawing.Color]::FromArgb(6, 78, 59) }
+                                             else { [Drawing.Color]::FromArgb(15, 23, 42) }
+                if ($script:GuildToolTip) {
+                    $cTip = if ($cActive) {
+                        $nextT = Format-AutoWakeupNextTime $cardSched.NextSendAt
+                        "自動發送 hi 已啟動｜下次預計 $nextT（點擊關閉）"
+                    } else {
+                        '啟動自動發送 hi（5h 重置後 1 分鐘自動發送並查詢；重啟關閉）'
+                    }
+                    $script:GuildToolTip.SetToolTip($card.AutoButton, $cTip)
+                }
+                $card.AutoButton.Invalidate()
+            }
+            if ($card.SendButton) {
+                $isCardApiKey = (!$isAg -and $item.SubItems[1].Text -eq 'API key')
+                $card.SendButton.Tag = [string]$item.Name
+                $card.SendButton.Visible = !$isCardApiKey
+                $cardBusy = if (Get-Command 'Test-WakeupInFlight' -ErrorAction SilentlyContinue) { Test-WakeupInFlight ([string]$item.Name) -Antigravity:$isAg } else { $false }
+                $card.SendButton.Enabled = !$cardBusy
+                if ($script:GuildToolTip) {
+                    $tipText = if ($cardBusy) { '正在發送 hi，請稍候…' } else { "發送 hi 啟動 5 小時倒數（模型：$modelText）" }
+                    $script:GuildToolTip.SetToolTip($card.SendButton, $tipText)
+                }
+                $card.SendButton.Invalidate()
+            }
 
             $avatarImg = Get-GuildHeroFrame $script:CurrentGuildProduct $pose $script:MotionFrame
             if ($avatarImg -and $card.Avatar -and !$card.Avatar.IsDisposed) {
@@ -780,7 +1076,9 @@ function Update-GuildView {
         elseif ($ps -eq 'tired') { $tiredHeroes++ }
         else { $exhaustedHeroes++ }
     }
-    $timeStr = (Get-Date).ToString('HH:mm:ss')
-    $sourceStr = if ($isAg) { 'Antigravity' } else { 'Codex' }
-    $script:GuildStatusBar.Text = "公會戰情報告：總計 $totalHeroes 位英雄 ($readyHeroes 位滿血待命、 $tiredHeroes 位補給中、 $exhaustedHeroes 位耗盡) | 來源：$sourceStr | 最近同步：$timeStr"
+    $timeStr = (Get-Date).ToString('HH:mm:ss')
+    $sourceStr = if ($isAg) { 'Antigravity' } else { 'Codex' }
+    $activeAutoCount = if ($script:AutoWakeupSchedules) { $script:AutoWakeupSchedules.Count } else { 0 }
+    $autoSummary = if ($activeAutoCount -gt 0) { " | 自動排程：$activeAutoCount 個帳號" } else { '' }
+    $script:GuildStatusBar.Text = "公會戰情報告：總計 $totalHeroes 位英雄 ($readyHeroes 位滿血待命、 $tiredHeroes 位補給中、 $exhaustedHeroes 位耗盡) | 來源：$sourceStr$autoSummary | 最近同步：$timeStr"
 }

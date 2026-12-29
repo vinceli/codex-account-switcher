@@ -42,10 +42,43 @@ New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 $launcherExe = Join-Path $srcDir 'CodexAccountSwitcher.exe'
 $launcherCs = Join-Path $srcDir 'Launcher.cs'
 $appIco = Join-Path $srcDir 'app.ico'
-$iconArg = if (Test-Path -LiteralPath $appIco) { "/win32icon:`"$appIco`"" } else { "" }
+$smaDll = [System.Management.Automation.PowerShell].Assembly.Location
+if (!$smaDll -or !(Test-Path -LiteralPath $smaDll)) {
+    $smaDll = 'C:\Program Files (x86)\Reference Assemblies\Microsoft\WindowsPowerShell\3.0\System.Management.Automation.dll'
+}
+if (!(Test-Path -LiteralPath $smaDll)) {
+    throw '[錯誤] 找不到 System.Management.Automation.dll，無法編譯內嵌 PowerShell 啟動器。'
+}
 if (Test-Path $launcherCs) {
     Write-Host "編譯啟動器: $launcherExe..."
-    & $cscExe /target:winexe $iconArg /out:"$launcherExe" "$launcherCs" | Out-Null
+    $launcherArgs = @(
+        '/target:winexe',
+        '/platform:anycpu',
+        "/out:`"$launcherExe`"",
+        '/r:System.dll',
+        '/r:System.Windows.Forms.dll',
+        "/r:`"$smaDll`""
+    )
+    if (Test-Path -LiteralPath $appIco) {
+        $launcherArgs += "/win32icon:`"$appIco`""
+    }
+    $launcherArgs += "`"$launcherCs`""
+
+    $lpsi = New-Object Diagnostics.ProcessStartInfo
+    $lpsi.FileName = $cscExe
+    $lpsi.Arguments = $launcherArgs -join ' '
+    $lpsi.UseShellExecute = $false
+    $lpsi.RedirectStandardOutput = $true
+    $lpsi.RedirectStandardError = $true
+    $lproc = [Diagnostics.Process]::Start($lpsi)
+    $lout = $lproc.StandardOutput.ReadToEnd()
+    $lerr = $lproc.StandardError.ReadToEnd()
+    $lproc.WaitForExit()
+    if ($lproc.ExitCode -ne 0) {
+        Write-Host $lout
+        Write-Host $lerr -ForegroundColor Red
+        throw "[錯誤] csc.exe 編譯啟動器失敗 (ExitCode: $($lproc.ExitCode))"
+    }
 }
 
 # 3. 嚴格白名單複製
@@ -57,6 +90,7 @@ $whitelist = @(
     'CodexBilling.ps1',
     'GuildView.ps1',
     'WebDashboard.ps1',
+    'AccountWakeup.ps1',
     'Launcher.cs',
     'Install.bat',
     'Uninstall.bat',
@@ -86,6 +120,12 @@ if (Test-Path $readmeSrc) {
     Copy-Item -LiteralPath $readmeSrc -Destination (Join-Path $stagingDir '使用說明.md') -Force
     Write-Host "  + 已加入白名單: 使用說明.md (來源: README.md)" -ForegroundColor Gray
 }
+
+# 寫入建置資訊 (版號與打包時間)
+$buildTime = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+$buildInfo = [ordered]@{ version = $Version; buildTime = $buildTime } | ConvertTo-Json -Compress
+[IO.File]::WriteAllText((Join-Path $stagingDir 'build-info.json'), $buildInfo, (New-Object Text.UTF8Encoding($false)))
+Write-Host "  + 已產生建置資訊: build-info.json (v$Version / $buildTime)" -ForegroundColor Gray
 
 # 4. 機敏資料檢查閘門 (Zero-Credential Security Gate)
 Write-Host "`n[Step 2/5] 執行機敏資料檢查閘門 (Security Gate)..." -ForegroundColor Yellow

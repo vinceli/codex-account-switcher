@@ -1,5 +1,7 @@
 ﻿$script:AGStorePath = Join-Path $script:StorePath 'antigravity'
 $script:AGCredentialTarget = 'gemini:antigravity'
+$script:AGUnifiedCredentialTarget = 'gemini:antigravity-unified'
+$script:AGUnifiedSessionFlagPath = Join-Path $env:USERPROFILE '.gemini\antigravity-unified-session'
 
 function Initialize-AGCredential {
     if ('AntigravitySwitcher.Credentials' -as [type]) { return }
@@ -82,7 +84,7 @@ namespace AntigravitySwitcher {
         }
 
         public static void DeleteForRollback(string target) {
-            if (target != "gemini:antigravity" && !target.StartsWith("CodexSwitcherTest-", StringComparison.Ordinal))
+            if (target != "gemini:antigravity" && target != "gemini:antigravity-unified" && !target.StartsWith("CodexSwitcherTest-", StringComparison.Ordinal))
                 throw new InvalidOperationException("Unsupported credential target.");
             if (!CredDelete(target, 1, 0) && Marshal.GetLastWin32Error() != 1168)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -121,15 +123,72 @@ function Get-AGIdentity([byte[]]$Bytes) {
             if ($subject) { $legacyKey = ([BitConverter]::ToString($sha.ComputeHash($script:Utf8.GetBytes($subject)))).Replace('-', '').ToLowerInvariant() }
         }
         finally { $sha.Dispose() }
-        [pscustomobject]@{ Key=$key; LegacyKey=$legacyKey; Email=$email }
+        $isUnified = [bool]($auth.PSObject.Properties['unified'] -and $auth.unified -is [bool] -and $auth.unified)
+        [pscustomobject]@{ Key=$key; LegacyKey=$legacyKey; Email=$email; IsUnified=$isUnified }
     } catch { throw 'Antigravity 登入資料格式不支援或已損壞，沒有修改認證。' }
+}
+
+function Test-AGUnifiedSessionFlag {
+    Test-Path -LiteralPath $script:AGUnifiedSessionFlagPath -PathType Leaf
+}
+
+function Set-AGUnifiedSessionFlag([bool]$Enabled) {
+    if ($Enabled) {
+        $dir = [IO.Path]::GetDirectoryName($script:AGUnifiedSessionFlagPath)
+        if ($dir) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+        if (!(Test-AGUnifiedSessionFlag)) {
+            Write-Atomic $script:AGUnifiedSessionFlagPath ([byte[]]@())
+        }
+    } elseif (Test-Path -LiteralPath $script:AGUnifiedSessionFlagPath -PathType Leaf) {
+        [IO.File]::Delete($script:AGUnifiedSessionFlagPath)
+    }
+}
+
+function New-AGSlotEntry([object]$Entry, [bool]$IsUnified) {
+    $copy = New-Object AntigravitySwitcher.CredentialEntry
+    $copy.Blob = $Entry.Blob
+    $copy.UserName = if ($IsUnified) { 'antigravity-unified' } else { 'antigravity' }
+    $copy.Comment = $Entry.Comment
+    $copy.TargetAlias = $Entry.TargetAlias
+    $copy.Persist = $Entry.Persist
+    $copy.Flags = $Entry.Flags
+    return $copy
+}
+
+function Get-AGStateSnapshot {
+    Initialize-AGCredential
+    [pscustomobject]@{
+        Legacy = ([AntigravitySwitcher.Credentials]::Read($script:AGCredentialTarget))
+        Unified = ([AntigravitySwitcher.Credentials]::Read($script:AGUnifiedCredentialTarget))
+        UnifiedFlag = (Test-AGUnifiedSessionFlag)
+    }
+}
+
+function Restore-AGStateSnapshot([object]$Snapshot) {
+    foreach ($slot in @(
+        @{ Target=$script:AGCredentialTarget; Entry=$Snapshot.Legacy },
+        @{ Target=$script:AGUnifiedCredentialTarget; Entry=$Snapshot.Unified }
+    )) {
+        if ($slot.Entry) {
+            [AntigravitySwitcher.Credentials]::Write($slot.Target, $slot.Entry)
+            $restored = [AntigravitySwitcher.Credentials]::Read($slot.Target)
+            if (!$restored -or [Convert]::ToBase64String($restored.Blob) -ne [Convert]::ToBase64String($slot.Entry.Blob)) { throw 'rollback' }
+        } else {
+            [AntigravitySwitcher.Credentials]::DeleteForRollback($slot.Target)
+            if ([AntigravitySwitcher.Credentials]::Read($slot.Target)) { throw 'rollback' }
+        }
+    }
+    Set-AGUnifiedSessionFlag $Snapshot.UnifiedFlag
+    if ((Test-AGUnifiedSessionFlag) -ne $Snapshot.UnifiedFlag) { throw 'rollback' }
 }
 
 function Get-AGCurrentOrNull {
     Initialize-AGCredential
-    $entry = [AntigravitySwitcher.Credentials]::Read($script:AGCredentialTarget)
+    $useUnified = Test-AGUnifiedSessionFlag
+    $target = if ($useUnified) { $script:AGUnifiedCredentialTarget } else { $script:AGCredentialTarget }
+    $entry = [AntigravitySwitcher.Credentials]::Read($target)
     if (!$entry) { return $null }
-    [pscustomobject]@{ Entry=$entry; Identity=(Get-AGIdentity $entry.Blob) }
+    [pscustomobject]@{ Entry=$entry; Identity=(Get-AGIdentity $entry.Blob); Target=$target; IsUnified=$useUnified }
 }
 
 function Read-AGCurrent {
@@ -188,25 +247,26 @@ function Backup-AGCurrent([object]$Current, [string]$Name) {
 
 function Install-AGCredential([object]$Target) {
     $targetIdentity = Get-AGIdentity $Target.Blob
+    $snapshot = Get-AGStateSnapshot
     $current = Get-AGCurrentOrNull
     if ($current) {
         Backup-AGCurrent $current ''
         Save-AGBackup $current '切換前還原點' (Join-Path $script:AGStorePath 'last-switch.rollback')
     }
+    $useUnified = $targetIdentity.IsUnified -or ($Target.UserName -eq 'antigravity-unified')
+    $targetName = if ($useUnified) { $script:AGUnifiedCredentialTarget } else { $script:AGCredentialTarget }
+    $otherTarget = if ($useUnified) { $script:AGCredentialTarget } else { $script:AGUnifiedCredentialTarget }
+    $entryToWrite = New-AGSlotEntry $Target $useUnified
     try {
-        [AntigravitySwitcher.Credentials]::Write($script:AGCredentialTarget, $Target)
+        [AntigravitySwitcher.Credentials]::Write($targetName, $entryToWrite)
+        Set-AGUnifiedSessionFlag $useUnified
+        [AntigravitySwitcher.Credentials]::DeleteForRollback($otherTarget)
         $check = Read-AGCurrent
-        if ($check.Identity.Key -ne $targetIdentity.Key -or [Convert]::ToBase64String($check.Entry.Blob) -ne [Convert]::ToBase64String($Target.Blob)) { throw 'verify' }
+        if ($check.Identity.Key -ne $targetIdentity.Key -or $check.Target -ne $targetName -or $check.IsUnified -ne $useUnified -or
+            [Convert]::ToBase64String($check.Entry.Blob) -ne [Convert]::ToBase64String($entryToWrite.Blob)) { throw 'verify' }
     } catch {
         try {
-            if ($current) {
-                [AntigravitySwitcher.Credentials]::Write($script:AGCredentialTarget, $current.Entry)
-                $restored = Read-AGCurrent
-                if ([Convert]::ToBase64String($restored.Entry.Blob) -ne [Convert]::ToBase64String($current.Entry.Blob)) { throw 'rollback' }
-            } else {
-                [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGCredentialTarget)
-                if (Get-AGCurrentOrNull) { throw 'rollback' }
-            }
+            Restore-AGStateSnapshot $snapshot
         } catch { throw 'Antigravity 憑證切換與自動還原均失敗；請使用官方登入流程恢復。' }
         throw 'Antigravity 憑證切換失敗，已恢復原始認證。'
     }
@@ -289,6 +349,7 @@ function Switch-AGAccount([string]$Path) {
     $app = Get-AGDesktopApp
     $answer = [Windows.Forms.MessageBox]::Show("即將切換至「$($target.Name)」。`r`n`r`n請先完成執行中的任務。工具會關閉 Antigravity，只替換 Windows 認證管理員中的登入資料，再重新啟動；不移動工作區或對話。`r`n`r`n備份若因登出而失效，仍須重新登入。是否繼續？", '切換 Antigravity 帳號', 'YesNo', 'Warning')
     if ($answer -ne 'Yes') { return }
+    Update-OutgoingQuota $current -Antigravity
     Write-SwitcherLog 'INFO' '開始切換 Antigravity 帳號' "TargetKey=$($target.Key)"
     Stop-AGDesktop $app
     Install-AGCredential $target.Entry
@@ -299,6 +360,7 @@ function Switch-AGAccount([string]$Path) {
 
 function Start-AGGuidedLogin {
     $current = Read-AGCurrent
+    $snapshot = Get-AGStateSnapshot
     $app = Get-AGDesktopApp
     $answer = [Windows.Forms.MessageBox]::Show("工具會先加密備份目前帳號，關閉 Antigravity，再清除本機登入項目並啟動官方登入畫面。`r`n`r`n請在瀏覽器登入另一個 Google 帳號；不要在 Antigravity 按 Sign Out。登入完成後返回此工具確認，工具會自動儲存新帳號。`r`n`r`n執行中的任務會中斷。是否繼續？", '引導登入 Antigravity 新帳號', 'YesNo', 'Information')
     if ($answer -ne 'Yes') { return }
@@ -311,8 +373,12 @@ function Start-AGGuidedLogin {
         Set-Status '正在關閉 Antigravity，準備登入新帳號…'
         Stop-AGDesktop $app
         [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGCredentialTarget)
+        [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGUnifiedCredentialTarget)
+        Set-AGUnifiedSessionFlag $false
         $cleared = $true
-        if (Get-AGCurrentOrNull) { throw '本機登入項目未清除。' }
+        if ([AntigravitySwitcher.Credentials]::Read($script:AGCredentialTarget) -or
+            [AntigravitySwitcher.Credentials]::Read($script:AGUnifiedCredentialTarget) -or
+            (Test-AGUnifiedSessionFlag)) { throw '本機登入項目未清除。' }
         Start-AGDesktop $app
         $done = [Windows.Forms.MessageBox]::Show("請在 Antigravity 完成新帳號的瀏覽器登入。`r`n`r`n確認 Account 頁顯示新帳號後，按「確定」讓工具儲存；若要取消，按「取消」，工具會恢復原帳號。", '等待 Antigravity 新帳號登入', 'OKCancel', 'Information')
         if ($done -ne 'OK') { throw '已取消新增帳號。' }
@@ -327,9 +393,7 @@ function Start-AGGuidedLogin {
         if ($cleared) {
             try {
                 Stop-AGDesktop $app
-                [AntigravitySwitcher.Credentials]::Write($script:AGCredentialTarget, $current.Entry)
-                $restored = Read-AGCurrent
-                if ([Convert]::ToBase64String($restored.Entry.Blob) -ne [Convert]::ToBase64String($current.Entry.Blob)) { throw '還原驗證失敗。' }
+                Restore-AGStateSnapshot $snapshot
                 Start-AGDesktop $app
             } catch {
                 throw '新增帳號未完成，且自動還原失敗。加密還原點仍在，請從工具執行「還原上次切換」。'
@@ -343,23 +407,28 @@ function Invoke-AGSelfTest {
     $originalStore = $script:StorePath
     $originalAGStore = $script:AGStorePath
     $originalTarget = $script:AGCredentialTarget
+    $originalUnifiedTarget = $script:AGUnifiedCredentialTarget
+    $originalFlagPath = $script:AGUnifiedSessionFlagPath
     $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('AGSwitcherTest-' + [guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($sandbox) | Out-Null
     $script:StorePath = Join-Path $sandbox 'backups'
     $script:AGStorePath = Join-Path $script:StorePath 'antigravity'
     $script:AGCredentialTarget = 'CodexSwitcherTest-' + [guid]::NewGuid().ToString('N')
+    $script:AGUnifiedCredentialTarget = 'CodexSwitcherTest-Unified-' + [guid]::NewGuid().ToString('N')
+    $script:AGUnifiedSessionFlagPath = Join-Path $sandbox 'antigravity-unified-session'
     try {
         Initialize-AGCredential
         function Check-AG([bool]$Condition, [string]$Message) { if (!$Condition) { throw ('Antigravity 測試失敗：' + $Message) } }
-        function Fake-AG([string]$Id, [string]$Token, [switch]$EmailOnly) {
+        function Fake-AG([string]$Id, [string]$Token, [switch]$EmailOnly, [switch]$Unified) {
             $claims = @{ sub=$Id; email=($Id + '@example.invalid') } | ConvertTo-Json -Compress
             $jwt = 'test.' + [Convert]::ToBase64String($script:Utf8.GetBytes($claims)).TrimEnd('=').Replace('+','-').Replace('/','_') + '.test'
             $entry = New-Object AntigravitySwitcher.CredentialEntry
             $auth = @{ token=@{ access_token=$Token; refresh_token=('refresh-' + $Token) }; auth_method='oauth' }
             if ($EmailOnly) { $auth.id_token_email = $Id + '@example.invalid' }
             else { $auth.id_token = $jwt }
+            if ($Unified) { $auth.unified = $true }
             $entry.Blob = $script:Utf8.GetBytes(($auth | ConvertTo-Json -Depth 4 -Compress))
-            $entry.UserName = 'antigravity'
+            $entry.UserName = if ($Unified) { 'antigravity-unified' } else { 'antigravity' }
             $entry.Persist = 2
             return $entry
         }
@@ -373,6 +442,7 @@ function Invoke-AGSelfTest {
         $a = Fake-AG 'A' 'old-A'
         $updated = Fake-AG 'a' 'new-A' -EmailOnly
         $b = Fake-AG 'B' 'token-B'
+        $u = Fake-AG 'U' 'token-U' -EmailOnly -Unified
         $oldIdentity = Get-AGIdentity $a.Blob
         $newIdentity = Get-AGIdentity $updated.Blob
         Check-AG ($oldIdentity.Key -eq $newIdentity.Key -and $newIdentity.LegacyKey -eq $newIdentity.Key) '新舊登入格式沿用相同的電子郵件識別，無 subject 時只接受目前識別'
@@ -381,7 +451,7 @@ function Invoke-AGSelfTest {
         Check-AG ((Get-AGIdentity $script:Utf8.GetBytes(($spaced | ConvertTo-Json -Depth 4 -Compress))).Key -eq $oldIdentity.Key) '新版電子郵件去除前後空白且不區分大小寫'
         [AntigravitySwitcher.Credentials]::Write($script:AGCredentialTarget, $a)
         $current = Read-AGCurrent
-        Check-AG ($current.Identity.Email -eq 'A@example.invalid') '讀取 Windows 認證管理員與 ID Token 身分'
+        Check-AG ($current.Identity.Email -eq 'A@example.invalid' -and !$current.IsUnified) '讀取 Windows 認證管理員與 ID Token 身分'
         Save-AGBackup $current '帳號 A' ''
         $aPath = Join-Path $script:AGStorePath ($current.Identity.Key + '.bin')
         Check-AG ((Read-AGBackup $aPath).Name -eq '帳號 A') 'DPAPI 備份往返'
@@ -416,7 +486,45 @@ function Invoke-AGSelfTest {
         $rejected = $false
         try { Install-AGCredential $bad | Out-Null } catch { $rejected = $true }
         Check-AG ($rejected -and $before -eq [Convert]::ToBase64String((Read-AGCurrent).Entry.Blob)) '無效目標不修改認證'
+
+        # Unified slot & flag detection and switching
+        [AntigravitySwitcher.Credentials]::Write($script:AGCredentialTarget, $a)
+        [AntigravitySwitcher.Credentials]::Write($script:AGUnifiedCredentialTarget, $u)
+        Set-AGUnifiedSessionFlag $true
+        $unifiedCurrent = Read-AGCurrent
+        Check-AG ($unifiedCurrent.Identity.Email -eq 'U@example.invalid' -and $unifiedCurrent.IsUnified -and $unifiedCurrent.Target -eq $script:AGUnifiedCredentialTarget) '雙槽並存且旗標檔存在時優先偵測統一槽帳號'
+        [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGUnifiedCredentialTarget)
+        Check-AG ($null -eq (Get-AGCurrentOrNull)) '旗標檔存在但統一槽缺漏時不誤讀舊槽'
+        Set-AGUnifiedSessionFlag $false
+        [AntigravitySwitcher.Credentials]::Write($script:AGUnifiedCredentialTarget, $u)
+        $legacyCurrent = Read-AGCurrent
+        Check-AG ($legacyCurrent.Identity.Email -eq 'A@example.invalid' -and !$legacyCurrent.IsUnified -and $legacyCurrent.Target -eq $script:AGCredentialTarget) '無旗標檔且雙槽並存時讀取舊槽帳號'
+
+        # Unified -> Legacy switch & rollback
+        Set-AGUnifiedSessionFlag $true
+        Install-AGCredential $b
+        $afterSwitchToLegacy = Read-AGCurrent
+        Check-AG ($afterSwitchToLegacy.Identity.Email -eq 'B@example.invalid' -and !$afterSwitchToLegacy.IsUnified -and !(Test-AGUnifiedSessionFlag) -and $null -eq [AntigravitySwitcher.Credentials]::Read($script:AGUnifiedCredentialTarget)) '從統一槽切換至舊槽時移除旗標檔與統一槽憑證'
+        $uPath = Join-Path $script:AGStorePath ((Get-AGIdentity $u.Blob).Key + '.bin')
+        Check-AG ((Read-AGBackup $uPath).Email -eq 'U@example.invalid') '從統一槽切換前自動備份統一槽帳號'
+        $unifiedRollback = Read-AGBackup (Join-Path $script:AGStorePath 'last-switch.rollback')
+        Install-AGCredential $unifiedRollback.Entry
+        $restoredUnified = Read-AGCurrent
+        Check-AG ($restoredUnified.Identity.Email -eq 'U@example.invalid' -and $restoredUnified.IsUnified -and (Test-AGUnifiedSessionFlag) -and $null -eq [AntigravitySwitcher.Credentials]::Read($script:AGCredentialTarget)) '還原點可恢復統一槽帳號與旗標檔'
+
+        # Legacy -> Unified switch & invalid-target protection
+        Install-AGCredential $a
+        Check-AG ((Read-AGCurrent).Identity.Email -eq 'A@example.invalid' -and !(Test-AGUnifiedSessionFlag)) '準備舊槽狀態'
+        Install-AGCredential $u
+        $afterSwitchToUnified = Read-AGCurrent
+        Check-AG ($afterSwitchToUnified.Identity.Email -eq 'U@example.invalid' -and $afterSwitchToUnified.IsUnified -and (Test-AGUnifiedSessionFlag) -and $null -eq [AntigravitySwitcher.Credentials]::Read($script:AGCredentialTarget)) '從舊槽切換至統一槽時建立旗標檔並清除舊槽'
+        $rejectedUnified = $false
+        try { Install-AGCredential $bad | Out-Null } catch { $rejectedUnified = $true }
+        Check-AG ($rejectedUnified -and (Read-AGCurrent).Identity.Email -eq 'U@example.invalid' -and (Test-AGUnifiedSessionFlag)) '統一槽狀態下無效目標不修改認證或旗標'
+
         [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGCredentialTarget)
+        [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGUnifiedCredentialTarget)
+        Set-AGUnifiedSessionFlag $false
         Check-AG ($null -eq (Get-AGCurrentOrNull)) '測試認證清除'
         $savedA = Read-AGBackup $aPath
         Install-AGCredential $savedA.Entry
@@ -426,10 +534,15 @@ function Invoke-AGSelfTest {
         }
         'PASS: Antigravity 合成憑證讀寫、身分解析、DPAPI 備份、切換與還原。未讀寫真實憑證。'
     } finally {
-        if ('AntigravitySwitcher.Credentials' -as [type]) { [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGCredentialTarget) }
+        if ('AntigravitySwitcher.Credentials' -as [type]) {
+            [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGCredentialTarget)
+            [AntigravitySwitcher.Credentials]::DeleteForRollback($script:AGUnifiedCredentialTarget)
+        }
         $script:StorePath = $originalStore
         $script:AGStorePath = $originalAGStore
         $script:AGCredentialTarget = $originalTarget
+        $script:AGUnifiedCredentialTarget = $originalUnifiedTarget
+        $script:AGUnifiedSessionFlagPath = $originalFlagPath
         $prefix = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
         if ([IO.Path]::GetFullPath($sandbox).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $sandbox -Leaf) -like 'AGSwitcherTest-*') { Remove-Item -LiteralPath $sandbox -Recurse -Force }
     }

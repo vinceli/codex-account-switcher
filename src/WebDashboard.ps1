@@ -435,7 +435,9 @@ namespace CodexSwitcher.Web {
                 CreateNoWindow = true,
                 UseShellExecute = false,
                 RedirectStandardError = true,
-                RedirectStandardOutput = true
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
             };
             using (var p = System.Diagnostics.Process.Start(psi)) {
                 var stdoutTask = Task.Run(() => p.StandardOutput.ReadToEnd());
@@ -578,7 +580,7 @@ namespace CodexSwitcher.Web {
                 sb.Append("chmod 600 \"$TMP_FILE\"\n");
                 sb.Append("if [ -n \"$REMOTE_AG_BIN\" ]; then\n");
                 sb.Append("  case \"$REMOTE_AG_BIN\" in\n");
-                sb.Append("    \"~/\"*) AG_BIN=\"$HOME/${REMOTE_AG_BIN#~/}\" ;;\n");
+                sb.Append("    \"~/\"*) AG_BIN=\"$HOME/${REMOTE_AG_BIN#??}\" ;;\n");
                 sb.Append("    \"~\")   AG_BIN=\"$HOME\" ;;\n");
                 sb.Append("    *)     AG_BIN=\"$REMOTE_AG_BIN\" ;;\n");
                 sb.Append("  esac\n");
@@ -600,6 +602,9 @@ namespace CodexSwitcher.Web {
                 sb.Append("  fi\n");
                 sb.Append("fi\n");
                 sb.Append("AG_REAL=\"$(readlink -f \"$AG_BIN\")\"\n");
+                sb.Append("case \"$AG_REAL\" in\n");
+                sb.Append("  */antigravity-ide/*|*/antigravity-ide|*/agy) echo \"AG 執行檔請指定 Antigravity Desktop。\" >&2; exit 1 ;;\n");
+                sb.Append("esac\n");
                 sb.Append("LS_REAL=\"$(dirname \"$AG_REAL\")/resources/bin/language_server\"\n");
                 sb.Append("UID_NUM=\"$(id -u)\"\n");
                 sb.Append("export XDG_RUNTIME_DIR=\"/run/user/$UID_NUM\"\n");
@@ -626,53 +631,6 @@ namespace CodexSwitcher.Web {
                 sb.Append("      ;;\n");
                 sb.Append("  esac\n");
                 sb.Append("fi\n");
-                sb.Append("python3 - \"$AG_REAL\" \"$LS_REAL\" <<'PY_CHECK'\n");
-                sb.Append("import os, sys\n");
-                sb.Append("ag_real = os.path.realpath(sys.argv[1])\n");
-                sb.Append("ls_real = os.path.realpath(sys.argv[2])\n");
-                sb.Append("uid = os.getuid()\n");
-                sb.Append("procs = {}\n");
-                sb.Append("for name in os.listdir(\"/proc\"):\n");
-                sb.Append("    if not name.isdigit():\n");
-                sb.Append("        continue\n");
-                sb.Append("    pid = int(name)\n");
-                sb.Append("    try:\n");
-                sb.Append("        if os.stat(f\"/proc/{pid}\").st_uid != uid:\n");
-                sb.Append("            continue\n");
-                sb.Append("        with open(f\"/proc/{pid}/stat\", \"r\", encoding=\"utf-8\", errors=\"replace\") as sf:\n");
-                sb.Append("            stxt = sf.read()\n");
-                sb.Append("        ppid = int(stxt[stxt.rfind(\")\") + 2:].split()[1])\n");
-                sb.Append("        exe = \"\"\n");
-                sb.Append("        try:\n");
-                sb.Append("            exe = os.path.realpath(f\"/proc/{pid}/exe\")\n");
-                sb.Append("        except Exception:\n");
-                sb.Append("            pass\n");
-                sb.Append("        arg0 = \"\"\n");
-                sb.Append("        try:\n");
-                sb.Append("            with open(f\"/proc/{pid}/cmdline\", \"rb\") as cf:\n");
-                sb.Append("                parts = cf.read().split(b\"\\x00\")\n");
-                sb.Append("            if parts and parts[0]:\n");
-                sb.Append("                arg0 = os.path.basename(parts[0].decode(\"utf-8\", errors=\"replace\"))\n");
-                sb.Append("        except Exception:\n");
-                sb.Append("            pass\n");
-                sb.Append("        procs[pid] = (ppid, exe, arg0)\n");
-                sb.Append("    except Exception:\n");
-                sb.Append("        continue\n");
-                sb.Append("protected = set()\n");
-                sb.Append("cur = os.getpid()\n");
-                sb.Append("while cur > 1 and cur in procs and cur not in protected:\n");
-                sb.Append("    protected.add(cur)\n");
-                sb.Append("    cur = procs[cur][0]\n");
-                sb.Append("for pid, (ppid, exe, arg0) in procs.items():\n");
-                sb.Append("    if pid in protected:\n");
-                sb.Append("        continue\n");
-                sb.Append("    if exe in (ag_real, ls_real):\n");
-                sb.Append("        continue\n");
-                sb.Append("    base = os.path.basename(exe) if exe else \"\"\n");
-                sb.Append("    if base in (\"agy\", \"antigravity-ide\") or arg0 in (\"agy\", \"antigravity-ide\") or \"/antigravity-ide/\" in exe:\n");
-                sb.Append("        sys.stderr.write(\"偵測到副機正在執行 Antigravity IDE 或 CLI，請先關閉後再切換。\\n\")\n");
-                sb.Append("        sys.exit(1)\n");
-                sb.Append("PY_CHECK\n");
                 sb.Append("if timeout 8 secret-tool lookup service gemini username antigravity > \"$ROLLBACK_FILE\" 2>/dev/null; then\n");
                 sb.Append("  if [ -s \"$ROLLBACK_FILE\" ]; then\n");
                 sb.Append("    chmod 600 \"$ROLLBACK_FILE\"\n");
@@ -699,6 +657,8 @@ namespace CodexSwitcher.Web {
                 sb.Append("            with open(f\"/proc/{pid}/stat\", \"r\", encoding=\"utf-8\", errors=\"replace\") as sf:\n");
                 sb.Append("                stxt = sf.read()\n");
                 sb.Append("            rest = stxt[stxt.rfind(\")\") + 2:].split()\n");
+                sb.Append("            if rest[0] in (\"Z\", \"X\"):\n");
+                sb.Append("                continue\n");
                 sb.Append("            ppid = int(rest[1])\n");
                 sb.Append("            stime = rest[19]\n");
                 sb.Append("            exe = \"\"\n");
@@ -706,6 +666,13 @@ namespace CodexSwitcher.Web {
                 sb.Append("                exe = os.path.realpath(f\"/proc/{pid}/exe\")\n");
                 sb.Append("            except Exception:\n");
                 sb.Append("                pass\n");
+                sb.Append("            if exe.endswith(\" (deleted)\"):\n");
+                sb.Append("                exe = exe[:-10]\n");
+                sb.Append("            if os.path.basename(exe) in (\"node\", \"bash\", \"sh\", \"python3\"):\n");
+                sb.Append("                with open(f\"/proc/{pid}/cmdline\", \"rb\") as cf:\n");
+                sb.Append("                    args = cf.read(4096).split(b\"\\x00\")\n");
+                sb.Append("                if len(args) > 1 and os.path.basename(args[1]) in (b\"agy\", b\"antigravity-ide\"):\n");
+                sb.Append("                    exe = os.fsdecode(args[1])\n");
                 sb.Append("            procs[pid] = (ppid, stime, exe)\n");
                 sb.Append("        except Exception:\n");
                 sb.Append("            continue\n");
@@ -716,6 +683,33 @@ namespace CodexSwitcher.Web {
                 sb.Append("while cur > 1 and cur in procs0 and cur not in protected:\n");
                 sb.Append("    protected.add(cur)\n");
                 sb.Append("    cur = procs0[cur][0]\n");
+                sb.Append("def clients(procs):\n");
+                sb.Append("    return {pid: start for pid, (_, start, exe) in procs.items()\n");
+                sb.Append("            if pid not in protected and exe not in (ag_real, ls_real) and\n");
+                sb.Append("            (os.path.basename(exe) in (\"agy\", \"antigravity-ide\") or \"/antigravity-ide/\" in exe)}\n");
+                sb.Append("def send(targets, sig):\n");
+                sb.Append("    current = read_procs()\n");
+                sb.Append("    for pid, start in targets.items():\n");
+                sb.Append("        if pid in current and current[pid][1] == start:\n");
+                sb.Append("            try:\n");
+                sb.Append("                os.kill(pid, sig)\n");
+                sb.Append("            except ProcessLookupError:\n");
+                sb.Append("                pass\n");
+                sb.Append("def check_clients(procs):\n");
+                sb.Append("    if clients(procs):\n");
+                sb.Append("        sys.exit(\"副機 Antigravity IDE 或 CLI 尚未關閉，憑證尚未替換。請確認是否有未完成的工作。\")\n");
+                sb.Append("running = clients(procs0)\n");
+                sb.Append("if running:\n");
+                sb.Append("    roots = {pid: start for pid, start in running.items() if procs0[pid][0] not in running}\n");
+                sb.Append("    send(roots, signal.SIGTERM)\n");
+                sb.Append("    deadline = time.monotonic() + 8\n");
+                sb.Append("    while True:\n");
+                sb.Append("        procs0 = read_procs()\n");
+                sb.Append("        if not clients(procs0):\n");
+                sb.Append("            break\n");
+                sb.Append("        if time.monotonic() >= deadline:\n");
+                sb.Append("            check_clients(procs0)\n");
+                sb.Append("        time.sleep(0.2)\n");
                 sb.Append("def find_targets(procs):\n");
                 sb.Append("    owned = {}\n");
                 sb.Append("    for pid, (ppid, stime, exe) in procs.items():\n");
@@ -734,14 +728,11 @@ namespace CodexSwitcher.Web {
                 sb.Append("                changed = True\n");
                 sb.Append("    return owned\n");
                 sb.Append("targets = find_targets(procs0)\n");
-                sb.Append("for pid in list(targets.keys()):\n");
-                sb.Append("    try:\n");
-                sb.Append("        os.kill(pid, signal.SIGTERM)\n");
-                sb.Append("    except Exception:\n");
-                sb.Append("        pass\n");
+                sb.Append("send(targets, signal.SIGTERM)\n");
                 sb.Append("deadline = time.monotonic() + 8.0\n");
                 sb.Append("while time.monotonic() < deadline:\n");
                 sb.Append("    procs = read_procs()\n");
+                sb.Append("    check_clients(procs)\n");
                 sb.Append("    alive = set(find_targets(procs).keys())\n");
                 sb.Append("    for pid, stime in targets.items():\n");
                 sb.Append("        if pid in procs and procs[pid][1] == stime:\n");
@@ -750,18 +741,16 @@ namespace CodexSwitcher.Web {
                 sb.Append("        sys.exit(0)\n");
                 sb.Append("    time.sleep(0.2)\n");
                 sb.Append("procs = read_procs()\n");
+                sb.Append("check_clients(procs)\n");
                 sb.Append("kill_list = dict(find_targets(procs))\n");
                 sb.Append("for pid, stime in targets.items():\n");
                 sb.Append("    if pid in procs and procs[pid][1] == stime:\n");
                 sb.Append("        kill_list[pid] = stime\n");
-                sb.Append("for pid in kill_list:\n");
-                sb.Append("    try:\n");
-                sb.Append("        os.kill(pid, signal.SIGKILL)\n");
-                sb.Append("    except Exception:\n");
-                sb.Append("        pass\n");
+                sb.Append("send(kill_list, signal.SIGKILL)\n");
                 sb.Append("deadline = time.monotonic() + 4.0\n");
                 sb.Append("while time.monotonic() < deadline:\n");
                 sb.Append("    procs = read_procs()\n");
+                sb.Append("    check_clients(procs)\n");
                 sb.Append("    alive = set(find_targets(procs).keys())\n");
                 sb.Append("    for pid, stime in kill_list.items():\n");
                 sb.Append("        if pid in procs and procs[pid][1] == stime:\n");
@@ -834,8 +823,28 @@ namespace CodexSwitcher.Web {
                 sb.Append("  nohup env DISPLAY=\"$DISP\" XDG_RUNTIME_DIR=\"/run/user/$UID_NUM\" DBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/$UID_NUM/bus\" GTK_IM_MODULE=ibus QT_IM_MODULE=ibus XMODIFIERS=@im=ibus \"$AG_BIN\" </dev/null >/dev/null 2>&1 &\n");
                 sb.Append("fi\n");
 
+                sb.Append("python3 - \"$AG_REAL\" <<'PY_STARTED'\n");
+                sb.Append("import os, sys, time\n");
+                sb.Append("def started():\n");
+                sb.Append("    for name in os.listdir(\"/proc\"):\n");
+                sb.Append("        if not name.isdigit():\n");
+                sb.Append("            continue\n");
+                sb.Append("        try:\n");
+                sb.Append("            path = \"/proc/\" + name\n");
+                sb.Append("            if os.stat(path).st_uid == os.getuid() and os.path.realpath(path + \"/exe\") == sys.argv[1]:\n");
+                sb.Append("                return True\n");
+                sb.Append("        except OSError:\n");
+                sb.Append("            pass\n");
+                sb.Append("    return False\n");
+                sb.Append("for _ in range(25):\n");
+                sb.Append("    time.sleep(0.2)\n");
+                sb.Append("    if started():\n");
+                sb.Append("        break\n");
+                sb.Append("else:\n");
+                sb.Append("    sys.exit(\"憑證已更新，但未偵測到副機 Antigravity Desktop 啟動，請確認桌面環境。\")\n");
+                sb.Append("PY_STARTED\n");
                 string b64Script = Convert.ToBase64String(new UTF8Encoding(false).GetBytes(sb.ToString()));
-                ExecuteCommand("ssh.exe", sshOpts + " " + user + "@" + host + " \"echo " + b64Script + " | base64 -d | bash\"", 25000);
+                ExecuteCommand("ssh.exe", sshOpts + " " + user + "@" + host + " \"echo " + b64Script + " | base64 -d | bash\"", 100000);
             } finally {
                 if (File.Exists(tempFile)) {
                     try {

@@ -23,10 +23,11 @@
 5. **多種安裝與部署模式**：
    - 提供單一自包含 GUI 安裝程式（`Setup-CodexAntigravitySwitcher.exe`，免 Admin/UAC 權限）。
    - 提供綠色免安裝發行包（`Portable.zip`，內建一鍵捷徑建立與標準解除安裝腳本）。
-6. **非同步額度查詢**：
+6. **非同步額度查詢與發送 `hi` 自動排程**：
    - Codex 分頁顯示每個已儲存帳號的方案、實際窗口週期、剩餘比例及重置倒數；連線失敗不妨礙本機切換。
    - API key 帳號可分別設定加密保存的 Admin API key、USD 每月預算及重置日期時間，非同步顯示本期已用金額與預算剩餘估算。
    - Antigravity 分頁顯示 Gemini、Claude/GPT 兩種額度及各自的重置時間；兩分頁均只顯示帳號，不重複顯示名稱。過期的存取權杖只在記憶體中刷新，不改寫登入項目或備份。
+   - 訂閱與 Antigravity 帳號右側提供**紙飛機**（手動發送 `hi`，不自動查詢額度）與**時鐘**（逐帳號開關自動發送排程）雙圖示（公會戰情室同步提供）。啟用自動排程前須先查詢取得未來的 5 小時重置時間（啟用時不主動查詢）；排程將於重置時間後 1 分鐘自動發送 `hi` 並自動查詢一次額度，取得新重置時間後持續循環，僅保留於本次執行記憶體中，關閉排程或重啟應用程式即停止。
 7. **雙風格介面：傳統清單 vs 冒險者公會戰情室 (Guild Cockpit View)**：
    - **傳統清單模式**：高資訊密度、經典 Windows 表格，透過下方功能按鈕執行帳號切換、新增 API key、預算設定與刪除管理。
    - **公會戰情室模式**：視覺化桌面儀表板，將各帳號具象化為英雄幹員（Codex 符文騎士、Antigravity 星軌工匠等），具備精力充沛/疲憊/竭盡等動態像素立繪。
@@ -41,7 +42,7 @@
    - **可選啟動 Web 服務**：主機啟動後可自由選擇開啟 Web 伺服器，自訂監聽 Port（預設 8998），並自動生成隨機 6 碼動態 PIN 碼。
    - **雙產品暗色戰情 Web UI**：同區網內任何瀏覽器（或副機桌面）均可開啟 Web 頁面，輸入 6 碼 PIN 解鎖儀表板，並於頂部切換 **Codex** 與 **Antigravity** 分頁。
    - **獨立防衝突安全鎖定 (Collision Lock)**：分別即時識別 Codex 與 Antigravity 主機執勤帳號；Web 介面標記為「主機使用中 (鎖定)」並禁用切換；API 端各自比對活躍 Key 並嚴格隔離憑證池，防範 Token 競態撤銷與跨產品派送。
-   - **OpenSSH 安全通道派送**：副機端（預設 `192.168.1.195`）零安裝、免常駐服務；Codex 經由 SSH/SCP 原子覆蓋副機 `~/.codex/auth.json`（`chmod 600`），Antigravity 則先行檢查 GNOME Keyring 解鎖狀態與 IDE/CLI 互斥，精準停止副機 Antigravity Desktop 後透過 `secret-tool` 寫入 GNOME Keyring（`gemini:antigravity`）並進行讀回驗證，若存在既有 `~/.gemini/jetski-standalone-oauth-token` 則一併原子同步，最後自動偵測 X11 環境重啟桌面端。
+   - **OpenSSH 安全通道派送**：副機端（預設 `192.168.1.195`）零安裝、免常駐服務；Codex 經由 SSH/SCP 原子覆蓋副機 `~/.codex/auth.json`（`chmod 600`），Antigravity 則先行檢查 GNOME Keyring 解鎖狀態，關閉副機 Antigravity IDE、CLI 和 Desktop 後透過 `secret-tool` 寫入 GNOME Keyring（`gemini:antigravity`）並進行讀回驗證，若存在既有 `~/.gemini/jetski-standalone-oauth-token` 則一併原子同步，最後自動偵測 X11 環境重啟桌面端。
 
 ---
 
@@ -57,14 +58,15 @@
 ├── src/                         # 應用程式核心原始碼
 │   ├── CodexAccountSwitcher.ps1 # 主介面與帳號切換核心邏輯
 │   ├── AntigravityCredential.ps1 # Antigravity 認證管理員讀寫與備份
-│   ├── AntigravityQuota.ps1     # Antigravity 額度查詢與解析
+│   ├── AntigravityQuota.ps1     # Antigravity 額度查詢、可用模型與發送 hi 模組
+│   ├── AccountWakeup.ps1        # 發送 hi 啟動 5 小時倒數與模型設定模組
 │   ├── CodexBilling.ps1         # API 費用查詢、加密預算設定及每月重置
 │   ├── GuildView.ps1            # 冒險者公會戰情室風格介面模組
 │   ├── WebDashboard.ps1         # 遠端 Web 儀表板與副機安全派送模組
 │   ├── assets/                  # 視覺化資產
 │   │   ├── guild/               # 像素英雄角色立繪（透明通道 PNG）
 │   │   └── web/                 # 遠端 Web 儀表板自包含單頁應用 (index.html)
-│   ├── Launcher.cs              # 靜默無命令提示字元視窗之 C# 啟動器
+│   ├── Launcher.cs              # 內嵌 PowerShell Runtime 之單行程 C# 啟動器
 │   ├── Installer.cs             # 自包含 GUI 安裝精靈原始碼
 │   ├── Install.bat              # 免安裝版一鍵安裝捷徑腳本
 │   ├── Uninstall.bat            # 乾淨解除安裝腳本
@@ -152,7 +154,7 @@ Codex 傳統介面分成上下兩個獨立表格：**訂閱帳號**顯示「5 �
 3. 設定 **每月預算（USD）**、**重置日（1～31）**與 **時間（HH:mm）**。預設每月 1 日 00:00，採設定時的本機時區。短月不足指定日則採月底，下月恢復原日期；夏令時間跳過的時刻順延至有效時間，重複時刻採標準時間。
 4. 儲存後點「重新整理帳號與額度」，即可在 **API key 帳號（USD）** 表格查看 **本期已用金額**與 **預算剩餘估算**，例如 `USD 12.34`、`估 USD 87.66 (87.7%)`。超支保留負數金額，滑鼠停留可查看本期起訖、查詢範圍、時區與預算。設定預算時須選取該表格中的帳號。公會及 Web 視圖使用相同金額標題，保留兩類帳號。
 
-「本期」由自訂的每月重置時刻起算，不一定是曆月。到達重置時刻會清除前期金額，手動重新整理後才查詢新一期的費用，前期預算不累積。這只調整本機估算，不變更 OpenAI 的帳務週期、預算或實際儲值餘額，也不會強制停止 API 使用。
+「本期」由自訂的每月重置時刻起算，不一定是曆月。到達重置時刻會清除前期金額，下次重新整理或切出該帳號時查詢新一期的費用，前期預算不累積。這只調整本機估算，不變更 OpenAI 的帳務週期、預算或實際儲值餘額，也不會強制停止 API 使用。
 
 查詢只向官方 [`GET /v1/organization/costs`](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs) 傳送 Admin key，完整加總所有分頁的 USD 費用。官方費用按日彙總且可能延遲；若回傳日窗口跨越設定的重置時刻，已用金額會加註「約」，不能保證分鐘級精準。查詢失敗、權限不足、格式不支援或分頁未完整時顯示未知，不假設為零費用。一般 API key 與 Admin key 不互相替代；Admin key 不會寫入 `auth.json`、Web 回應或副機派送內容。刪除帳號時會一併移除其 Admin key 與預算設定。
 
@@ -160,9 +162,13 @@ Codex 傳統介面分成上下兩個獨立表格：**訂閱帳號**顯示「5 �
 
 #### 4. 額度與重置時間
 
-開啟工具、儲存或切換帳號時只載入本機清單。要查詢額度，請點選該分頁的「重新整理帳號與額度」或公會的「刷新額度」。Codex 訂閱、已設定預算的 API key 與 Antigravity 共用排程，第一筆直接發送，後續帳號隨機間隔 **3～6 秒** 發送。再次重新整理會取消該分頁的舊查詢，並保留上次發送後的等待間隔。
+開啟工具或儲存帳號時只載入本機清單。確認本機切換或還原後，工具會立即切換，同時在背景重查切出帳號的額度（限已儲存帳號，已設定預算的 API key 查費用）。結果回來後只更新原帳號，查詢失敗保留上次成功記錄。遠端切換不觸發重查。要查詢整個分頁，請點選該分頁的「重新整理帳號與額度」或公會的「刷新額度」。Codex 訂閱、已設定預算的 API key 與 Antigravity 共用排程，第一筆直接發送，後續帳號隨機間隔 **3～6 秒** 發送。再次重新整理會取消該分頁的舊查詢，並保留上次發送後的等待間隔。
 
 每個帳號最近一次成功的額度、費用與更新時間會加密保存在本機。切換帳號或重啟工具時自動還原，倒數與剩餘額度仍是當時的快照。當日顯示「已更新 14:32:08」，跨日顯示月日與時間。手動查詢失敗時顯示錯誤，保留上次成功記錄。刪除帳號會一併刪除記錄，修改預算或換期後需重新查詢費用。
+
+在 Codex 訂閱表格與 Antigravity 表格的「帳號」欄右側（以及公會戰情室的先鋒主將與後備英雄卡片）皆提供紙飛機發送圖示：點擊後會於背景針對該帳號發送一次 `hi` 以啟動 5 小時重置額度倒數，完成後顯示 `已發送 hi HH:mm:ss`（不自動查詢額度，需要時可雙擊帳號或按重新整理）。右上角「**發送模型設定**」（公會視圖為「**模型設定**」）可選擇或手動輸入模型名稱，並持久化保存於 `ui-pref.json`：
+- **Codex**：預設 `gpt-6-luna`，透過獨立暫存 `CODEX_HOME` 與最小化參數呼叫 `codex.exe exec`，不變更主機 `auth.json` 與 Desktop 登入；執行結束後將暫存憑證覆寫歸零並刪除。非使用中帳號若期間發生 OAuth refresh，會自動回寫更新加密備份。API key 帳號無 5 小時訂閱視窗，不顯示發送圖示。
+- **Antigravity**：預設 **`gemini-helium-low`**（避開不計入 5 小時對話額度的背景 `flash-lite` 模型），呼叫 `v1internal:generateContent`（`maxOutputTokens: 16`），亦可點選「載入帳號可用模型」改選指定 Gemini 或 Claude/GPT 模型。
 
 因欄位標題已明確標示「5 小時用量」與「週用量」，資料行不再重複標記 `5h` 與 `7d`：
 - **5 小時用量**：顯示重置時間點，例如 `78% (15:08)`（跨日則顯示 `MM/dd HH:mm`）。
@@ -225,7 +231,7 @@ Antigravity 分頁以 `G` 表示 Gemini、`C` 表示 Claude/GPT，兩組額度�
    - 輸入主機顯示的 6 碼 PIN 解鎖戰情儀表板，並在上方選擇 **Codex** 或 **Antigravity** 分頁。
    - **獨立防衝突保護**：主機當下執勤中的 Codex 與 Antigravity 帳號會在各自頁面顯示 `🔒 主機使用中（鎖定保護，禁止副機切換）`，切換按鈕反灰並於後端回傳 `403` 攔截。
    - **Codex 遠端切換**：點選其他帳號的「🚀 切換至 Linux 副機」，主機經由 SSH 安全通道結束副機 Codex Desktop、將解密後之 `auth.json` 原子覆蓋至副機（目錄 `700`／檔案 `600`）並重啟 Codex Desktop。
-   - **Antigravity 遠端切換**：點選其他 Antigravity 帳號的「🚀 切換至 Linux 副機」，主機透過 SSH 前置確認副機 GNOME Keyring 已解鎖（未解鎖時明確報錯中止，不靜默降級明文檔）且無其他 `agy`／`antigravity-ide` 執行後，精準終止副機 Antigravity Desktop 與所屬 `language_server`，將憑證寫入 GNOME Keyring（`service=gemini`、`username=antigravity`）並進行讀回與結構驗證（失敗自動回滾原憑證），若 `~/.gemini/jetski-standalone-oauth-token` 已存在則同步原子覆蓋（`600`），最後依 X11/D-Bus 環境重啟副機 Antigravity Desktop。所有主機與副機暫存檔於完成或異常時皆覆寫歸零並刪除。
+   - **Antigravity 遠端切換**：點選其他 Antigravity 帳號的「🚀 切換至 Linux 副機」，主機透過 SSH 前置確認副機 GNOME Keyring 已解鎖（未解鎖時明確報錯中止，不靜默降級明文檔）。請先儲存工作，執行中的任務可能中斷。主機會要求副機同一使用者的 `agy` 和 `antigravity-ide` 正常結束，8 秒內未關閉就中止切換。確認兩者已退出後，再停止 Desktop 與所屬 `language_server`，將憑證寫入 GNOME Keyring（`service=gemini`、`username=antigravity`）並進行讀回與結構驗證（失敗自動回滾原憑證），若 `~/.gemini/jetski-standalone-oauth-token` 已存在則同步原子覆蓋（`600`），最後依 X11/D-Bus 環境只重啟副機 Antigravity Desktop。所有主機與副機暫存檔於完成或異常時皆覆寫歸零並刪除。
 
 ---
 

@@ -19,14 +19,15 @@ flowchart TD
     Switcher --> Guild["GuildView.ps1 (公會戰情室視圖)"]
     Switcher --> Web["WebDashboard.ps1 + index.html (遠端切換)"]
     Switcher --> AG["AntigravityCredential.ps1"]
-    Switcher --> AGQuota["AntigravityQuota.ps1 非同步用量 POST"]
+    Switcher --> AGQuota["AntigravityQuota.ps1 非同步用量與 hi POST"]
+    Switcher --> Wakeup["AccountWakeup.ps1 (發送 hi 與模型設定)"]
     AG --> CredMan["Windows Credential Manager: gemini:antigravity"]
 ```
 
 ### 2.1 模組職責
 1. **啟動器 (`Launcher.cs`)**：
    - 使用 .NET Framework 原生編譯為 `CodexAccountSwitcher.exe`。
-   - 以 `-WindowStyle Hidden -ExecutionPolicy Bypass` 靜默拉起 PowerShell，消除黑底命令提示字元視窗。
+   - 內嵌 Windows PowerShell Runtime (`System.Management.Automation`) 於單一 STA 行程直接執行 `CodexAccountSwitcher.ps1`，消除命令提示字元視窗並避免工作列雙圖示。
 2. **切換調度器 (`CodexAccountSwitcher.ps1`)**：
    - 負責帳號備份讀取、還原點維護、程序識別與原子覆寫。
 3. **引導授權 (`Start-GuidedLogin`)**：
@@ -39,14 +40,20 @@ flowchart TD
    - 先正常關閉 Antigravity 2.0 桌面版，再強制結束殘留桌面程序、相同安裝目錄的語言服務（含孤兒服務）與子程序；以 PID 及建立時間辨識原有程序，避免誤關 PID 重用後的其他程序。確認全部退出後才替換認證並讀回驗證，驗證成功後重新啟動；認證替換失敗時回寫切換前認證。其他 CLI／IDE 執行時仍阻止切換。
    - 引導新增帳號時先備份目前認證，停止桌面版、清除本機認證，再啟動官方登入；確認新身分後儲存。取消或未完成時還原原認證。
    - 不替換 `%APPDATA%\Antigravity`、`~/.gemini/antigravity` 或任何工作區、對話資料庫。
-6. **Antigravity 額度 (`AntigravityQuota.ps1`)**：
+6. **Antigravity 額度與發送 hi (`AntigravityQuota.ps1`)**：
    - 以已儲存帳號的存取權杖查詢 Gemini、Claude/GPT 兩組額度與方案（已取消 Argon 額度獲取）；摘要優先，缺少主要額度時以同組模型補充，明示來源及未提供的視窗。
+   - 提供 `FetchModels` 與 `SendHi`（`POST v1internal:generateContent`、`maxOutputTokens: 16`、20 秒逾時），共用既有 OAuth 換發與標頭邏輯；預設使用 `gemini-helium-low`（避開不計入 5 小時對話額度的背景 `flash-lite` 模型）。
    - 存取權杖過期時，僅在記憶體中以刷新權杖換發；OAuth 用戶端設定取自已安裝的 Antigravity 程式，不寫入原始認證或備份。
-7. **API 費用與預算 (`CodexBilling.ps1`)**：
+7. **發送 hi 倒數、自動排程與模型設定 (`AccountWakeup.ps1`)**：
+   - 為傳統清單（`$list` / `$agList` 採 `OwnerDraw` 繪製時鐘與紙飛機雙圖示，保留原欄位索引與雙擊單查行為）及公會戰情室（先鋒／後備卡雙按鈕）提供手動與自動發送 `hi` 之入口。手動點擊紙飛機完成後顯示 `已發送 hi HH:mm:ss`（不自動呼叫額度查詢）；Codex API key 帳號隱藏兩顆圖示／按鈕。
+   - **逐帳號自動發送排程**：純記憶體保存（不寫入 `ui-pref.json` 或磁碟；關閉／重啟應用程式即自動關閉）。啟用時不主動查詢額度，僅採用現有已知的未來 5 小時重置時間（`ResetAt + 1 分鐘 > now`）；到期自動呼叫 `Start-AccountWakeup -IsAuto`，成功後自動呼叫 `Request-AccountQuota -SuppressDialog -AutoWakeup -PassThru` 查詢一次額度（保留於 `KeepOutgoing` 並遵守 3～6 秒間隔），取得新未來重置時間即重排下一輪。Antigravity 依目前發送模型優先追蹤 `gemini-5h` 或 `3p-5h`（缺漏時回退另一組），變更模型設定時同步重算。永久性失敗立即關閉，暫時性失敗延後重試 1 次後關閉。
+   - Codex 透過 `CodexSwitcher.WakeupClient` 建立隔離暫存 `CODEX_HOME` 與空白工作目錄呼叫 `codex.exe exec`（預設 `gpt-6-luna`，帶最小 token 參數與 30 秒逾時），結束後覆寫歸零並刪除暫存檔；非使用中帳號若刷新了 OAuth token 且驗證同 Key，會回寫加密備份。
+   - 模型偏好（`CodexWakeupModel`、`AntigravityWakeupModel`、`AntigravityModelCache`）併存於 `ui-pref.json`。
+8. **API 費用與預算 (`CodexBilling.ps1`)**：
    - 以 DPAPI CurrentUser 獨立加密儲存各 API key 帳號的 Admin API key、USD 每月預算、自訂重置日／時／分、設定時區與查詢範圍，並非同步查詢 `GET /v1/organization/costs` 估算當期已用金額與剩餘預算。
-8. **公會戰情室 (`GuildView.ps1`)**：
+9. **公會戰情室 (`GuildView.ps1`)**：
    - 提供與傳統清單共享資料模型與切換核心的沉浸式英雄戰情介面，呈現先鋒主將、後備名冊卡片流、動態像素立繪與手動智慧輪替控制，並將介面偏好保存於 `ui-pref.json`。
-9. **遠端 Web 儀表板 (`WebDashboard.ps1` / `src/assets/web/index.html`)**：
+10. **遠端 Web 儀表板 (`WebDashboard.ps1` / `src/assets/web/index.html`)**：
    - 在本機啟動含 6 碼動態 PIN 驗證的 HTTP 服務，提供區網瀏覽器檢視 **Codex** 與 **Antigravity** 雙產品帳號狀態與額度，並各自維護獨立憑證池與主機防衝突鎖定（`HostActiveKey` / `AGHostActiveKey`）。
    - Codex 經由 OpenSSH/SCP 將目標 `auth.json` 原子派送至 Linux 副機並重啟 Codex Desktop；Antigravity 則經由 OpenSSH/SCP 上傳暫存憑證後，確認副機 GNOME Keyring 已解鎖且無 IDE/CLI 衝突，精準停止副機 Antigravity Desktop 與所屬 `language_server`，以 `secret-tool` 寫入 `gemini:antigravity`（並進行讀回驗證與失敗回滾），若既有 `~/.gemini/jetski-standalone-oauth-token` 存在則同步原子覆蓋，最後帶 X11/D-Bus 環境重啟副機 Antigravity Desktop；雙方暫存檔於結束時皆覆寫歸零刪除。
 

@@ -260,7 +260,39 @@ try {
     Check ($script:WebSnapshot.AGAccounts.Count -eq 0) '刪除最後一筆 Antigravity 帳號後同步清空 Web AG 清單'
     Save-AGBackup $script:FakeAGCurrent '明確重新儲存 AG' ''
     Check (@(Get-AccountBackups -Antigravity).Count -eq 1) 'Antigravity 刪除後可明確重新儲存'
-    'PASS: 帳號唯一識別、API key 加密儲存與雙向切換、額度隔離、Codex／Antigravity 刪除、重複備份清除、刪除防復活及 Web 同步。未讀寫真實憑證。'
+
+    # 固定排序測試：Codex 與 Antigravity 皆不因 Saved 時間較新而重排
+    $sortStore = Join-Path $sandbox 'sort-backups'
+    $savedStore = $script:StorePath
+    $savedAGStore = $script:AGStorePath
+    $script:StorePath = $sortStore
+    $script:AGStorePath = Join-Path $sortStore 'antigravity'
+    $alpha = New-TestAuth 'sort-a' 'alpha@example.invalid' 'team-sort' 'tok-a'
+    $bravo = New-TestAuth 'sort-b' 'bravo@example.invalid' 'team-sort' 'tok-b'
+    $charlie = New-TestAuth 'sort-c' 'charlie@example.invalid' 'team-sort' 'tok-c'
+    $null = Write-TestBackup $alpha 'Alpha' '2026-01-01 08:00:00' -Canonical
+    $null = Write-TestBackup $bravo 'Bravo' '2026-01-02 08:00:00' -Canonical
+    $null = Write-TestBackup $charlie 'Charlie' '2026-01-03 08:00:00' -Canonical
+    $orderedEmails = @(Get-AccountBackups | ForEach-Object { $_.Email }) -join ','
+    Check ($orderedEmails -eq 'alpha@example.invalid,bravo@example.invalid,charlie@example.invalid') 'Codex 帳號依固定順序排列，不受 Saved 時間倒序影響'
+    $null = Write-TestBackup $charlie 'Charlie' '2026-12-31 23:59:59' -Canonical
+    $null = Write-TestBackup $bravo 'Bravo' '2026-12-31 23:59:58' -Canonical
+    $orderedEmailsAfter = @(Get-AccountBackups | ForEach-Object { $_.Email }) -join ','
+    Check ($orderedEmailsAfter -eq 'alpha@example.invalid,bravo@example.invalid,charlie@example.invalid') 'Codex 重新儲存後仍維持固定排序'
+
+    $agSortA = New-TestAuth 'ag-sort-a' 'ag-a@example.invalid' '' 'ag-tok-a' -Antigravity
+    $agSortB = New-TestAuth 'ag-sort-b' 'ag-b@example.invalid' '' 'ag-tok-b' -Antigravity
+    $null = Write-TestBackup $agSortA 'AG-A' '2026-01-01 08:00:00' -Antigravity -Canonical
+    $null = Write-TestBackup $agSortB 'AG-B' '2026-01-05 08:00:00' -Antigravity -Canonical
+    $agOrdered = @(Get-AccountBackups -Antigravity | ForEach-Object { $_.Email }) -join ','
+    Check ($agOrdered -eq 'ag-a@example.invalid,ag-b@example.invalid') 'Antigravity 帳號依固定順序排列，不受 Saved 時間影響'
+    $null = Write-TestBackup $agSortB 'AG-B' '2026-12-31 23:59:59' -Antigravity -Canonical
+    $agOrderedAfter = @(Get-AccountBackups -Antigravity | ForEach-Object { $_.Email }) -join ','
+    Check ($agOrderedAfter -eq 'ag-a@example.invalid,ag-b@example.invalid') 'Antigravity 重新儲存後仍維持固定排序'
+    $script:StorePath = $savedStore
+    $script:AGStorePath = $savedAGStore
+
+    'PASS: 帳號唯一識別、固定排序、API key 加密儲存與雙向切換、額度隔離、Codex／Antigravity 刪除、重複備份清除、刪除防復活及 Web 同步。未讀寫真實憑證。'
 } finally {
     foreach ($control in @($list,$apiList,$agList,$currentLabel,$agCurrentLabel,$nameBox,$agNameBox,$status,$agStatus)) { $control.Dispose() }
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'

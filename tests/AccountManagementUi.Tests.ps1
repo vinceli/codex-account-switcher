@@ -25,6 +25,7 @@ $PreviewPath = Join-Path $sandbox 'preview.png'
 . (Join-Path $sourceRoot 'WebDashboard.ps1')
 . (Join-Path $sourceRoot 'GuildView.ps1')
 . (Join-Path $sourceRoot 'CodexBilling.ps1')
+. (Join-Path $sourceRoot 'AccountWakeup.ps1')
 function Get-ApplicationIcon { return $null }
 $script:SentKeys = @()
 function Start-CodexQuotaRequest($Job) {
@@ -139,6 +140,10 @@ try {
            $script:webRemoteAGBinBox.Bottom -le $script:webTestSshBtn.Top -and
            $script:webTestSshBtn.Bottom -le $grpRemote.ClientSize.Height) '遠端副機設定控制項垂直排列且不重疊'
     Check ($addApiKey.Right -le $delete.Left -and $delete.Right -le $refresh.Left) 'Codex 新增與刪除按鈕不重疊'
+    $btnToGuildCodex = $codexTab.Controls | Where-Object { $_.Text -eq '切換公會戰情室 (Guild)' } | Select-Object -First 1
+    $btnToGuildAG = $agTab.Controls | Where-Object { $_.Text -eq '切換公會戰情室 (Guild)' } | Select-Object -First 1
+    Check ($codexModelSettings.Right -le $btnToGuildCodex.Left -and $btnToGuildCodex.Right -le $viewLog.Left) 'Codex 頂部模型設定、公會與日誌按鈕不重疊'
+    Check ($agModelSettings.Right -le $btnToGuildAG.Left -and $btnToGuildAG.Right -le $agLog.Left) 'Antigravity 頂部模型設定、公會與日誌按鈕不重疊'
     Check ($list.Bottom -le $apiTitle.Top -and $apiList.Bottom -le $switch.Top) '兩個獨立表格及操作列不重疊'
     Check ($list.Columns[2].Text -eq '5 小時用量／重置' -and $list.Columns[3].Text -eq '週用量／重置') '訂閱表格保留五小時與週額度標題'
     Check ($apiList.Columns[2].Text -eq '本期已用金額' -and $apiList.Columns[3].Text -eq '預算剩餘估算') 'API key 表格使用獨立的金額欄位標題'
@@ -269,7 +274,128 @@ try {
     Check ($tabs.SelectedTab -eq $agTab -and $script:CurrentViewMode -eq 'Classic') '公會管理入口返回對應產品清單'
     $agRefresh.PerformClick()
     Check ($script:AGQuotaJobs.Count -eq 1 -and $agList.Items[0].SubItems[5].Text -eq '等待查詢…') '傳統 Antigravity 分頁可手動排入查詢'
-    'PASS: WinForms 啟動只載入帳號、手動查詢與個別更新時間、預算與金額、公會帳號顯示、跨分頁 3 至 6 秒間隔與取消。全程合成資料與模擬請求。'
+
+    # 固定排序與雙擊單筆查詢測試
+    $dblClickMethod = [Windows.Forms.Control].GetMethod('OnMouseDoubleClick', [Reflection.BindingFlags]'Instance,NonPublic')
+    function Invoke-DoubleClick($Control, [int]$X, [int]$Y, [Windows.Forms.MouseButtons]$Button = [Windows.Forms.MouseButtons]::Left) {
+        $mouseArgs = [Windows.Forms.MouseEventArgs]::new($Button, 2, $X, $Y, 0)
+        $dblClickMethod.Invoke($Control, [object[]]@($mouseArgs))
+    }
+
+    # 1. 經典清單固定排序（重新儲存第二筆後不重排）
+    Stop-QuotaQueries
+    Stop-AGQuotaQueries
+    Remove-QuotaSnapshot $script:StorePath $list.Items[0].Name
+    Remove-QuotaSnapshot $script:StorePath $list.Items[1].Name
+    Remove-QuotaSnapshot $script:AGStorePath $agList.Items[0].Name
+    $apiKey = $records[0].Key
+    Remove-QuotaSnapshot $script:StorePath $apiKey
+    if ([IO.File]::Exists((Get-CodexBillingPath $apiKey))) { [IO.File]::Delete((Get-CodexBillingPath $apiKey)) }
+
+    Refresh-Accounts
+    $orderBefore = @($list.Items | ForEach-Object { $_.Text }) -join ','
+    Check ($orderBefore -eq 'subscription@example.invalid,subscription-second@example.invalid') 'Codex 訂閱清單採固定字母順序'
+    Save-Backup $secondBytes '更新較晚的訂閱' ''
+    Refresh-Accounts
+    $orderAfter = @($list.Items | ForEach-Object { $_.Text }) -join ','
+    Check ($orderAfter -eq $orderBefore) '重新儲存較晚帳號後 Codex 訂閱清單順序不變'
+
+    # 2. 公會後備英雄固定排序（不依 5h 額度重排）
+    Set-ViewMode 'Guild'
+    $script:CurrentGuildProduct = 'Codex'
+    Write-Atomic $script:AuthPath $records[0].Bytes
+    Refresh-Accounts
+    $list.Items[0].SubItems[2].Text = '10% (20:00)'
+    $list.Items[1].SubItems[2].Text = '95% (20:00)'
+    $script:LastGuildFingerprint = ''
+    Update-GuildView
+    $guildOrder = @($script:RosterCardControls | ForEach-Object { [string]$_.Panel.Tag })
+    $expectedSubOrder = @($list.Items[0].Name, $list.Items[1].Name)
+    Check (($guildOrder -join ',') -eq ($expectedSubOrder -join ',')) '公會後備英雄維持固定順序，不依 5h 額度高到低重排'
+
+    # 3. 傳統 Codex 訂閱表格雙擊單筆查詢、空白處／右鍵略過、重複點擊防護
+    Set-ViewMode 'Classic'
+    $tabs.SelectedTab = $codexTab
+    Refresh-Accounts
+    [Windows.Forms.Application]::DoEvents()
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    $targetSub = $list.Items[1]
+    $otherSub = $list.Items[0]
+    $b = $targetSub.Bounds
+    Invoke-DoubleClick $list ($b.Left + [int]($b.Width / 2)) ($b.Top + [int]($b.Height / 2))
+    Check ($script:SentKeys.Count -eq 1 -and $script:SentKeys[0] -eq $targetSub.Name) '雙擊訂閱帳號僅發送該筆額度查詢'
+    Update-QuotaResults
+    Check ($targetSub.SubItems[5].Text -eq '已更新 13:00:12' -and $otherSub.SubItems[5].Text -eq '尚未查詢') '僅雙擊的訂閱帳號更新，其他維持尚未查詢'
+
+    # 空白處與右鍵雙擊不觸發
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    $lastBounds = $list.Items[$list.Items.Count - 1].Bounds
+    Invoke-DoubleClick $list 10 ($lastBounds.Bottom + 30)
+    Invoke-DoubleClick $list ($otherSub.Bounds.Left + 10) ($otherSub.Bounds.Top + 4) ([Windows.Forms.MouseButtons]::Right)
+    Check (!$script:SentKeys.Count -and !$script:QuotaJobs.Count) '雙擊空白處或右鍵雙擊不觸發查詢'
+
+    # 排隊中重複雙擊不重複加入工作
+    $script:NextQuotaStart = [long]::MaxValue
+    Invoke-DoubleClick $list ($otherSub.Bounds.Left + 10) ($otherSub.Bounds.Top + 4)
+    $jobCountFirst = $script:QuotaJobs.Count
+    Invoke-DoubleClick $list ($otherSub.Bounds.Left + 10) ($otherSub.Bounds.Top + 4)
+    Check ($jobCountFirst -eq 1 -and $script:QuotaJobs.Count -eq 1) '同一帳號排隊中重複雙擊不重複排入查詢'
+    Stop-QuotaQueries
+    $otherSub.SubItems[5].Text = '尚未查詢'
+
+    # 4. API key 雙擊：未設定預算提示、已設定預算單查
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    $apiItem = $apiList.Items[0]
+    $ab = $apiItem.Bounds
+    Invoke-DoubleClick $apiList ($ab.Left + 10) ($ab.Top + [int]($ab.Height / 2))
+    Check (!$script:SentKeys.Count -and !$script:QuotaJobs.Count -and $status.Text -like '*API 預算設定*') '雙擊未設定預算的 API key 不排程並顯示提示'
+    Save-CodexBillingSettings $apiItem.Name 'synthetic-ui-admin' 50 18 9 45 ([TimeZoneInfo]::Local.Id) 'key' 'key_ui'
+    Refresh-Accounts
+    $apiItem = $apiList.Items[0]
+    $ab = $apiItem.Bounds
+    Invoke-DoubleClick $apiList ($ab.Left + 10) ($ab.Top + [int]($ab.Height / 2))
+    Check ($script:SentKeys.Count -eq 1 -and $script:SentKeys[0] -eq $apiItem.Name) '雙擊已設定預算的 API key 僅查詢該筆費用'
+    Update-QuotaResults
+    Check ($apiItem.SubItems[2].Text -eq 'USD 7.25' -and $apiItem.SubItems[5].Text -eq '已更新（估算） 13:00:20') '雙擊 API key 正確更新 USD 金額與時間'
+
+    # 5. Antigravity 雙擊單筆查詢
+    $tabs.SelectedTab = $agTab
+    Refresh-AGAccounts
+    [Windows.Forms.Application]::DoEvents()
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    $agItem = $agList.Items[0]
+    $agb = $agItem.Bounds
+    Invoke-DoubleClick $agList ($agb.Left + 10) ($agb.Top + [int]($agb.Height / 2))
+    Check ($script:SentKeys.Count -eq 1 -and $script:SentKeys[0] -eq $agItem.Name) '雙擊 Antigravity 帳號僅查詢該筆額度'
+    Update-AGQuotaResults
+    Check ($agItem.SubItems[5].Text -eq '稍後重試') '雙擊 Antigravity 查詢完成後更新狀態'
+
+    # 6. 公會視圖雙擊後備英雄卡與先鋒卡
+    Set-ViewMode 'Guild'
+    $script:CurrentGuildProduct = 'Codex'
+    Write-Atomic $script:AuthPath $subscriptionBytes
+    Remove-QuotaSnapshot $script:StorePath $list.Items[0].Name
+    Remove-QuotaSnapshot $script:StorePath $list.Items[1].Name
+    Refresh-Accounts
+    $script:LastGuildFingerprint = ''
+    Update-GuildView
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    $firstCard = $script:RosterCardControls[0]
+    Invoke-DoubleClick $firstCard.Panel 10 10
+    Check ($script:SentKeys.Count -eq 1 -and $script:SentKeys[0] -eq [string]$firstCard.Panel.Tag) '公會雙擊後備英雄卡僅查詢該筆帳號'
+    Update-QuotaResults
+    $script:SentKeys = @()
+    $script:NextQuotaStart = 0
+    Invoke-DoubleClick $script:VanguardPanel 10 10
+    Check ($script:SentKeys.Count -eq 1 -and $script:SentKeys[0] -eq $script:CurrentVanguardKey) '公會雙擊先鋒主將卡僅查詢目前出戰帳號'
+    Update-QuotaResults
+
+    'PASS: WinForms 啟動只載入帳號、固定排序、雙擊單筆查詢、手動查詢與個別更新時間、預算與金額、公會帳號顯示、跨分頁 3 至 6 秒間隔與取消。全程合成資料與模擬請求。'
 } finally {
     if ($script:MotionTimer) { $script:MotionTimer.Stop(); $script:MotionTimer.Dispose() }
     if ($quotaTimer) { $quotaTimer.Stop(); $quotaTimer.Dispose() }

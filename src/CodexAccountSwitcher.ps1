@@ -153,6 +153,7 @@ $script:LogPath = Join-Path $script:StorePath 'switcher.log'
 . (Join-Path $PSScriptRoot 'WebDashboard.ps1')
 . (Join-Path $PSScriptRoot 'GuildView.ps1')
 . (Join-Path $PSScriptRoot 'CodexBilling.ps1')
+. (Join-Path $PSScriptRoot 'AccountWakeup.ps1')
 
 function Write-SwitcherLog([string]$Level, [string]$Message, [string]$Detail = '') {
     try {
@@ -256,7 +257,8 @@ function Get-AccountBackups([switch]$Antigravity, [ref]$BadCount) {
     )
     $records | Sort-Object @{ Expression='Saved'; Descending=$true },
         @{ Expression={ $_.Path -ieq (Join-Path $store ($_.Key + '.bin')) }; Descending=$true }, Path |
-        Group-Object Key | ForEach-Object { $_.Group[0] }
+        Group-Object Key | ForEach-Object { $_.Group[0] } |
+        Sort-Object @{ Expression={ ([string]$_.Email).ToLowerInvariant() } }, Key
 }
 
 function Import-LegacyCodexBackups([string]$LegacyStore) {
@@ -492,6 +494,46 @@ function Install-Auth([byte[]]$Target) {
     }
 }
 
+function Stop-OutgoingQuota($Key, [switch]$Antigravity) {
+    $jobs = if ($Antigravity) { $script:AGQuotaJobs } else { $script:QuotaJobs }
+    foreach ($job in $jobs) {
+        if (!$job.Outgoing -or $job.Key -ne $Key) { continue }
+        $job.Cancellation.Cancel()
+        $job.Cancellation.Dispose()
+        if ($Antigravity) { $script:AGQuotaJobs = @($script:AGQuotaJobs | Where-Object { $_ -ne $job }) }
+        else { $script:QuotaJobs = @($script:QuotaJobs | Where-Object { $_ -ne $job }) }
+    }
+}
+
+function Update-OutgoingQuota($Current, [switch]$Antigravity) {
+    if (!$Current) { return }
+    $key = $Current.Identity.Key
+    try {
+        Stop-OutgoingQuota $key -Antigravity:$Antigravity
+        if ($Antigravity) {
+            if (!$agList.Items.ContainsKey($key)) { return }
+            $count = $script:AGQuotaJobs.Count
+            Start-AGQuotaQuery $Current.Entry.Blob $key
+            $pending = $script:AGQuotaJobs[$count]
+        } else {
+            $count = $script:QuotaJobs.Count
+            if ($Current.Identity.AuthMode -eq 'apikey') {
+                if (!$apiList.Items.ContainsKey($key)) { return }
+                Start-CodexBillingQuery $key $apiList.Items[$key]
+            } elseif ($list.Items.ContainsKey($key)) {
+                Start-QuotaQuery $Current.Bytes $key
+            }
+            $pending = $script:QuotaJobs[$count]
+        }
+        if (!$pending) { return }
+        $pending | Add-Member -NotePropertyName Outgoing -NotePropertyValue $true
+        $pending.Order = -1
+        Start-NextQuotaQuery
+    } catch {
+        Write-SwitcherLog 'WARN' '切換前無法更新額度，繼續切換。'
+    }
+}
+
 function Switch-Account([string]$Path) {
     $target = Read-Backup $Path
     $current = Read-Current
@@ -501,6 +543,7 @@ function Switch-Account([string]$Path) {
     $answer = [Windows.Forms.MessageBox]::Show("即將切換至「$($target.Name)」。`r`n`r`n只替換 auth.json 並關閉、重開 Codex，不執行登出。`r`n執行中的任務會中斷，請先完成或停止任務。`r`n若這份備份曾被登出撤銷，必須重新登入並儲存。`r`n是否繼續？", '切換帳號', 'YesNo', 'Warning')
     if ($answer -ne 'Yes') { return }
     Write-SwitcherLog 'INFO' '執行切換帳號' "From=$($current.Identity.Email) ($($current.Identity.Key)) -> To=$($target.Name) ($($target.Email), $($target.Key))"
+    Update-OutgoingQuota $current
     Set-Status '正在關閉 Codex、更新備份並切換…'
     Stop-Desktop $app
     Write-SwitcherLog 'INFO' 'Codex Desktop 程序已終止'
@@ -741,7 +784,7 @@ function Format-QuotaWindow($Window, [DateTimeOffset]$ReceivedAt, [switch]$IsPri
         }
         $detail = "$duration / 剩餘 $remaining / 重置 $($reset.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz'))"
     }
-    [pscustomobject]@{ Text="$remaining ($countdown)"; Detail=$detail; Remaining=$remainingValue }
+    [pscustomobject]@{ Text="$remaining ($countdown)"; Detail=$detail; Remaining=$remainingValue; ResetAt=$reset }
 }
 
 function Get-QuotaColor($Remaining) {
@@ -753,7 +796,7 @@ function Get-QuotaColor($Remaining) {
 }
 
 function ConvertFrom-QuotaReply($Reply) {
-    $result = [pscustomobject]@{ Plan='—'; Primary='未知'; Secondary='未知'; PrimaryRemaining=$null; SecondaryRemaining=$null; Status='查詢失敗'; Detail=''; UpdatedAt=$null }
+    $result = [pscustomobject]@{ Plan='—'; Primary='未知'; Secondary='未知'; PrimaryRemaining=$null; SecondaryRemaining=$null; PrimaryResetAt=$null; Status='查詢失敗'; Detail=''; UpdatedAt=$null }
     if ($Reply.Status -ne 'OK') {
         $result.Status = switch ($Reply.Status) {
             'HTTP 401' { '需重新授權' }
@@ -780,6 +823,7 @@ function ConvertFrom-QuotaReply($Reply) {
         }
         $result.Primary = $primary.Text; $result.Secondary = $secondary.Text
         $result.PrimaryRemaining = $primary.Remaining; $result.SecondaryRemaining = $secondary.Remaining
+        $result.PrimaryResetAt = if ($null -ne $secondary.Remaining -and $secondary.Remaining -le 0) { $null } else { $primary.ResetAt }
         $result.Status = '已更新'
         $details = @("查詢時間：$($Reply.ReceivedAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss'))", "主要：$($primary.Detail)", "次要：$($secondary.Detail)")
         foreach ($extra in @($data.additional_rate_limits)) {
@@ -837,10 +881,19 @@ function Start-NextQuotaQuery {
     $script:NextQuotaStart = [Diagnostics.Stopwatch]::GetTimestamp() + $delay * [Diagnostics.Stopwatch]::Frequency
 }
 
-function Stop-QuotaQueries {
+function Stop-QuotaQueries([switch]$KeepOutgoing) {
     $script:QuotaGeneration++
-    foreach ($job in $script:QuotaJobs) { $job.Cancellation.Cancel(); $job.Cancellation.Dispose() }
-    $script:QuotaJobs = @()
+    $keep = @()
+    foreach ($job in $script:QuotaJobs) {
+        if ($KeepOutgoing -and ($job.Outgoing -or $job.AutoWakeup) -and ($job.Kind -ne 'Billing' -or $job.Period.End -gt [DateTimeOffset]::UtcNow)) {
+            $job.Generation = $script:QuotaGeneration
+            $keep += $job
+        } else {
+            $job.Cancellation.Cancel()
+            $job.Cancellation.Dispose()
+        }
+    }
+    $script:QuotaJobs = $keep
 }
 
 function Start-QuotaQuery([byte[]]$Bytes, [string]$Key) {
@@ -865,6 +918,10 @@ function Format-QuotaStatus($Quota) {
 }
 
 function Remove-QuotaSnapshot($Store, $Key) {
+    Stop-OutgoingQuota $Key -Antigravity:($Store -eq $script:AGStorePath)
+    if (Get-Command 'Clear-AccountAutoWakeupState' -ErrorAction SilentlyContinue) {
+        Clear-AccountAutoWakeupState $Key -Antigravity:($Store -eq $script:AGStorePath)
+    }
     $path = Join-Path $Store ("quota\" + $Key + '.bin')
     if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
 }
@@ -877,6 +934,9 @@ function Save-QuotaSnapshot($Store, $Item, $Quota, $PeriodEnd) {
             PrimaryColor=$Item.SubItems[2].ForeColor.ToArgb(); SecondaryColor=$Item.SubItems[3].ForeColor.ToArgb()
             Status=$Quota.Status; Detail=$Quota.Detail; UpdatedAt=$Quota.UpdatedAt.ToUnixTimeSeconds()
             PeriodEnd=$(if ($PeriodEnd) { $PeriodEnd.ToUnixTimeSeconds() } else { 0 })
+            PrimaryResetAt=$(if ($Quota.PSObject.Properties['PrimaryResetAt'] -and $null -ne $Quota.PrimaryResetAt) { $Quota.PrimaryResetAt.ToUnixTimeSeconds() } else { 0 })
+            GeminiResetAt=$(if ($Quota.PSObject.Properties['GeminiResetAt'] -and $null -ne $Quota.GeminiResetAt) { $Quota.GeminiResetAt.ToUnixTimeSeconds() } else { 0 })
+            ThirdPartyResetAt=$(if ($Quota.PSObject.Properties['ThirdPartyResetAt'] -and $null -ne $Quota.ThirdPartyResetAt) { $Quota.ThirdPartyResetAt.ToUnixTimeSeconds() } else { 0 })
         }
         $plain = $script:Utf8.GetBytes(($snapshot | ConvertTo-Json -Compress))
         $cipher = [Security.Cryptography.ProtectedData]::Protect($plain, $null, 'CurrentUser')
@@ -905,6 +965,36 @@ function Restore-QuotaSnapshot($Store, $Item, [switch]$Billing) {
         $Item.SubItems[3].ForeColor = [Drawing.Color]::FromArgb([int]$snapshot.SecondaryColor)
         $Item.SubItems[5].Text = Format-QuotaStatus $snapshot
         $Item.ToolTipText = $snapshot.Detail
+        if (!$Billing -and (Get-Command 'Set-AccountFiveHourResetAt' -ErrorAction SilentlyContinue)) {
+            if ($Store -eq $script:AGStorePath) {
+                $gReset = $null; $tpReset = $null
+                if ($snapshot.PSObject.Properties['GeminiResetAt'] -and [long]$snapshot.GeminiResetAt -gt 0) {
+                    try { $gReset = [DateTimeOffset]::FromUnixTimeSeconds([long]$snapshot.GeminiResetAt) } catch { }
+                }
+                if ($snapshot.PSObject.Properties['ThirdPartyResetAt'] -and [long]$snapshot.ThirdPartyResetAt -gt 0) {
+                    try { $tpReset = [DateTimeOffset]::FromUnixTimeSeconds([long]$snapshot.ThirdPartyResetAt) } catch { }
+                }
+                if (($null -eq $gReset -or $null -eq $tpReset) -and (Get-Command 'Parse-FiveHourResetFromDetail' -ErrorAction SilentlyContinue)) {
+                    $parsed = Parse-FiveHourResetFromDetail $Item.ToolTipText -Antigravity
+                    if ($null -eq $gReset) { $gReset = $parsed.GeminiResetAt }
+                    if ($null -eq $tpReset) { $tpReset = $parsed.ThirdPartyResetAt }
+                }
+                Set-AccountFiveHourResetAt $Item.Name -Antigravity -GeminiResetAt $gReset -ThirdPartyResetAt $tpReset
+            } else {
+                $pReset = $null
+                if ($snapshot.PSObject.Properties['PrimaryResetAt'] -and [long]$snapshot.PrimaryResetAt -gt 0) {
+                    try { $pReset = [DateTimeOffset]::FromUnixTimeSeconds([long]$snapshot.PrimaryResetAt) } catch { }
+                }
+                if ($null -eq $pReset -and (Get-Command 'Parse-FiveHourResetFromDetail' -ErrorAction SilentlyContinue)) {
+                    $parsed = Parse-FiveHourResetFromDetail $Item.ToolTipText
+                    $pReset = $parsed.PrimaryResetAt
+                }
+                Set-AccountFiveHourResetAt $Item.Name -PrimaryResetAt $pReset
+            }
+        }
+        if (Get-Command 'Sync-AccountAutoWakeupItemDisplay' -ErrorAction SilentlyContinue) {
+            Sync-AccountAutoWakeupItemDisplay $Item -Antigravity:($Store -eq $script:AGStorePath)
+        }
     } catch { Write-SwitcherLog 'WARN' '無法讀取額度查詢記錄' }
 }
 
@@ -931,6 +1021,22 @@ function Update-QuotaResults {
             $item.SubItems[5].Text = Format-QuotaStatus $quota
             $item.ToolTipText = $quota.Detail
             Save-QuotaSnapshot $script:StorePath $item $quota $job.Period.End
+            if ($job.Kind -ne 'Billing') {
+                if (Get-Command 'Set-AccountFiveHourResetAt' -ErrorAction SilentlyContinue) {
+                    Set-AccountFiveHourResetAt $job.Key -PrimaryResetAt $quota.PrimaryResetAt
+                }
+                if (Get-Command 'Update-AccountAutoWakeupAfterQuota' -ErrorAction SilentlyContinue) {
+                    Update-AccountAutoWakeupAfterQuota $job.Key $quota -Antigravity:$false
+                }
+            }
+            $changed = $true
+        } catch {
+            if ($job.Kind -ne 'Billing' -and $job.Generation -eq $script:QuotaGeneration -and $list.Items.ContainsKey($job.Key)) {
+                $list.Items[$job.Key].SubItems[5].Text = '查詢失敗'
+                if (Get-Command 'Update-AccountAutoWakeupAfterQuota' -ErrorAction SilentlyContinue) {
+                    Update-AccountAutoWakeupAfterQuota $job.Key ([pscustomobject]@{ Status='查詢失敗' }) -Antigravity:$false
+                }
+            }
             $changed = $true
         } finally {
             if ($completed) {
@@ -1060,11 +1166,14 @@ if ($CheckEnvironment) {
 
 [Windows.Forms.Application]::EnableVisualStyles()
 try {
-    [void][NativeGuiHelper]::SetCurrentProcessExplicitAppUserModelID('CodexTools.CodexAntigravitySwitcher')
+    if ([Diagnostics.Process]::GetCurrentProcess().ProcessName -ieq 'powershell') {
+        [void][NativeGuiHelper]::SetCurrentProcessExplicitAppUserModelID('CodexTools.CodexAntigravitySwitcher')
+    }
 } catch { }
 Initialize-QuotaClient
 Initialize-CodexBillingClient
 Initialize-AGQuotaClient
+Initialize-AccountWakeupClient
 $mutexName = if ($IsolatedAntigravityTestPath) { 'Local\CodexAccountSwitcher-AG-IsolatedTest' } else { 'Local\CodexAccountSwitcher' }
 $mutex = New-Object Threading.Mutex($false, $mutexName)
 $acquired = $false
@@ -1094,7 +1203,23 @@ if ($appIcon) {
         } catch { }
     })
 }
-$form.Text = 'Codex / Antigravity 帳號切換工具'
+function Get-AppWindowTitle([string]$BaseDir = $PSScriptRoot) {
+    $baseTitle = 'Codex / Antigravity 帳號切換工具'
+    try {
+        $infoPath = Join-Path $BaseDir 'build-info.json'
+        if (Test-Path -LiteralPath $infoPath -PathType Leaf) {
+            $info = [IO.File]::ReadAllText($infoPath, (New-Object Text.UTF8Encoding($false))) | ConvertFrom-Json
+            $ver = ([string]$info.version).Trim()
+            $bt = ([string]$info.buildTime).Trim()
+            if ($ver -and $bt) { return "$baseTitle v$ver ($bt)" }
+            if ($ver) { return "$baseTitle v$ver" }
+            if ($bt) { return "$baseTitle ($bt)" }
+        }
+    } catch { }
+    return $baseTitle
+}
+
+$form.Text = Get-AppWindowTitle
 $form.ClientSize = New-Object Drawing.Size(1320, 580)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
@@ -1137,8 +1262,8 @@ function Set-Status([string]$Message) {
 
 function Invoke-Action([scriptblock]$Action, [scriptblock]$Refresh) {
     $useAG = if ($script:CurrentViewMode -eq 'Guild') { $script:CurrentGuildProduct -eq 'Antigravity' } else { $tabs.SelectedTab -eq $agTab }
-    if ($useAG) { Stop-AGQuotaQueries; $generation = $script:AGQuotaGeneration }
-    else { Stop-QuotaQueries; $generation = $script:QuotaGeneration }
+    if ($useAG) { Stop-AGQuotaQueries -KeepOutgoing; $generation = $script:AGQuotaGeneration }
+    else { Stop-QuotaQueries -KeepOutgoing; $generation = $script:QuotaGeneration }
     $form.UseWaitCursor=$true
     foreach ($button in $script:Buttons) { if ($button -is [Windows.Forms.Button]) { $button.Enabled=$false } }
     try { & $Action }
@@ -1175,7 +1300,7 @@ function Get-SelectedCodexAccount {
 }
 
 function Refresh-Accounts([switch]$QueryQuota) {
-    Stop-QuotaQueries
+    Stop-QuotaQueries -KeepOutgoing:(!$QueryQuota)
     $script:NextBillingReset = $null
     $list.Items.Clear()
     $apiList.Items.Clear()
@@ -1206,6 +1331,9 @@ function Refresh-Accounts([switch]$QueryQuota) {
             }
             if (!$QueryQuota -and $item.SubItems[5].Text -eq '尚未查詢') {
                 Restore-QuotaSnapshot $script:StorePath $item -Billing:$isApiKey
+            }
+            if (!$isApiKey -and (Get-Command 'Sync-AccountAutoWakeupItemDisplay' -ErrorAction SilentlyContinue)) {
+                Sync-AccountAutoWakeupItemDisplay $item
             }
         } catch { $bad++ }
     }
@@ -1380,7 +1508,7 @@ function Sync-WebDashboardAccounts {
 }
 
 function Refresh-AGAccounts([switch]$QueryQuota) {
-    Stop-AGQuotaQueries
+    Stop-AGQuotaQueries -KeepOutgoing:(!$QueryQuota)
     $agList.Items.Clear()
     $currentKey = ''
     try {
@@ -1403,6 +1531,9 @@ function Refresh-AGAccounts([switch]$QueryQuota) {
                 $entry = if ($record.Key -eq $currentKey) { $current.Entry } else { $record.Entry }
                 Start-AGQuotaQuery $entry.Blob $record.Key
             } else { Restore-QuotaSnapshot $script:AGStorePath $item }
+            if (Get-Command 'Sync-AccountAutoWakeupItemDisplay' -ErrorAction SilentlyContinue) {
+                Sync-AccountAutoWakeupItemDisplay $item -Antigravity
+            }
         } catch { $bad++ }
     }
     if ($bad) { $agStatus.Text = "有 $bad 個 Antigravity 備份無法解密；原檔已保留。" }
@@ -1410,8 +1541,85 @@ function Refresh-AGAccounts([switch]$QueryQuota) {
     if ($script:CurrentViewMode -eq 'Guild') { Update-GuildView }
 }
 
+function Request-AccountQuota($Item, [switch]$Antigravity, [switch]$SuppressDialog, [switch]$AutoWakeup, [switch]$PassThru) {
+    if (!$Item -or [string]::IsNullOrWhiteSpace([string]$Item.Name) -or [string]::IsNullOrWhiteSpace([string]$Item.Tag)) {
+        if ($PassThru) { return $false }
+        return
+    }
+    if (!$Antigravity -and $IsolatedAntigravityTestPath) {
+        if ($PassThru) { return $false }
+        return
+    }
+    $key = [string]$Item.Name
+    $path = [string]$Item.Tag
+    $queue = if ($Antigravity) { $script:AGQuotaJobs } else { $script:QuotaJobs }
+    $existingJob = $queue | Where-Object { $_.Key -eq $key } | Select-Object -First 1
+    if ($existingJob) {
+        if ($AutoWakeup) {
+            $existingJob | Add-Member -NotePropertyName AutoWakeup -NotePropertyValue $true -Force
+        }
+        if (!$SuppressDialog) {
+            Set-Status "帳號「$($Item.Text)」正在查詢或排隊中。"
+        }
+        if ($PassThru) { return $true }
+        return
+    }
+    try {
+        if ($Antigravity) {
+            $blob = $null
+            try {
+                $current = Read-AGCurrent
+                if ($current.Identity.Key -eq $key) { $blob = $current.Entry.Blob }
+            } catch { }
+            if (!$blob) { $blob = (Read-AGBackup $path).Entry.Blob }
+            $Item.SubItems[5].Text = '等待查詢…'
+            Start-AGQuotaQuery $blob $key
+            if ($AutoWakeup -and $script:AGQuotaJobs.Count -gt 0) {
+                $script:AGQuotaJobs[-1] | Add-Member -NotePropertyName AutoWakeup -NotePropertyValue $true -Force
+            }
+            Start-NextQuotaQuery
+            Set-Status "已開始單筆查詢「$($Item.Text)」剩餘額度。"
+        } elseif ($apiList -and $apiList.Items.ContainsKey($key)) {
+            $beforeCount = $script:QuotaJobs.Count
+            Start-CodexBillingQuery $key $Item
+            if ($script:QuotaJobs.Count -gt $beforeCount) {
+                Start-NextQuotaQuery
+                Set-Status "已開始單筆查詢「$($Item.Text)」本期費用與剩餘預算。"
+            } elseif ($Item.SubItems[5].Text -eq 'API 計費') {
+                Set-Status "「$($Item.Text)」尚未設定 API 預算與 Admin key；請先點選「API 預算設定」。"
+            }
+        } else {
+            $bytes = $null
+            try {
+                $current = Read-Current
+                if ($current.Identity.Key -eq $key) { $bytes = $current.Bytes }
+            } catch { }
+            if (!$bytes) { $bytes = (Read-Backup $path).Bytes }
+            $Item.SubItems[5].Text = '等待查詢…'
+            Start-QuotaQuery $bytes $key
+            if ($AutoWakeup -and $script:QuotaJobs.Count -gt 0) {
+                $script:QuotaJobs[-1] | Add-Member -NotePropertyName AutoWakeup -NotePropertyValue $true -Force
+            }
+            Start-NextQuotaQuery
+            Set-Status "已開始單筆查詢「$($Item.Text)」剩餘額度。"
+        }
+        if ($script:CurrentViewMode -eq 'Guild' -and (Get-Command 'Update-GuildView' -ErrorAction SilentlyContinue)) {
+            Update-GuildView
+        }
+        if ($PassThru) { return $true }
+    } catch {
+        Write-SwitcherLog 'ERROR' '單筆額度查詢失敗' "$($_.Exception.Message)"
+        Set-Status $_.Exception.Message
+        if (!$SuppressDialog) {
+            [Windows.Forms.MessageBox]::Show($_.Exception.Message, '單筆額度查詢失敗', 'OK', 'Warning') | Out-Null
+        }
+        if ($PassThru) { return $false }
+    }
+}
+
 $title=New-Label 'Codex 帳號切換' 24 18 520 34
 $title.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 17, [Drawing.FontStyle]::Bold)
+$codexModelSettings=New-Button '發送模型設定' 756 16 154 { Show-WakeupModelSettingsDialog }
 $viewLog=New-Button '查看日誌 (Log)' 1114 16 158 {
     if (!(Test-Path -LiteralPath $script:LogPath)) {
         Write-SwitcherLog 'INFO' '切換工具日誌初始化'
@@ -1431,7 +1639,8 @@ $subscriptionTitle=New-Label '訂閱帳號' 26 110 1246 24
 $subscriptionTitle.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 10, [Drawing.FontStyle]::Bold)
 $list=New-Object Windows.Forms.ListView
 $list.SetBounds(26,138,1246,112); $list.View='Details'; $list.FullRowSelect=$true; $list.MultiSelect=$false; $list.HideSelection=$false; $list.ShowItemToolTips=$true
-foreach ($column in @(@('帳號',270),@('方案',70),@('5 小時用量／重置',230),@('週用量／重置',230),@('使用中',60),@('查詢狀態',180),@('備份時間',160))) { [void]$list.Columns.Add($column[0],$column[1]) }
+foreach ($column in @(@('帳號',316),@('方案',70),@('5 小時用量／重置',220),@('週用量／重置',220),@('使用中',60),@('查詢狀態',180),@('備份時間',160))) { [void]$list.Columns.Add($column[0],$column[1]) }
+Enable-ListViewSendIcon $list
 $codexTab.Controls.Add($list)
 $apiTitle=New-Label 'API key 帳號（USD）' 26 260 1246 24
 $apiTitle.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 10, [Drawing.FontStyle]::Bold)
@@ -1444,6 +1653,19 @@ $list.Add_SelectedIndexChanged({
 })
 $apiList.Add_SelectedIndexChanged({
     if ($apiList.SelectedItems.Count) { foreach ($item in @($list.SelectedItems)) { $item.Selected=$false } }
+})
+$list.Add_MouseDoubleClick({
+    param($sender, $e)
+    if ($e.Button -ne [Windows.Forms.MouseButtons]::Left) { return }
+    if (Test-ListViewActionIconHit $sender $e.X $e.Y) { return }
+    $item = Get-ListViewItemAt $sender $e.X $e.Y
+    if ($item) { Request-AccountQuota $item }
+})
+$apiList.Add_MouseDoubleClick({
+    param($sender, $e)
+    if ($e.Button -ne [Windows.Forms.MouseButtons]::Left) { return }
+    $item = Get-ListViewItemAt $sender $e.X $e.Y
+    if ($item) { Request-AccountQuota $item }
 })
 $switch=New-Button '切換並重新啟動' 26 412 160 {
     Invoke-Action {
@@ -1483,11 +1705,12 @@ $billing=New-Button 'API 預算設定' 856 412 220 {
 $refresh=New-Button '重新整理帳號與額度' 1086 412 186 { Invoke-Action { Refresh-Accounts -QueryQuota } }
 $status=New-Label '選取任一表格中的帳號即可切換或刪除；API 預算設定請選取 API key 帳號。' 26 456 980 36
 $status.ForeColor=[Drawing.Color]::FromArgb(45,75,90)
-$note=New-Label '訂閱帳號顯示 5 小時／週額度；API key 顯示 OpenAI 本期費用與預算估算。滑鼠停留帳號列可查看查詢範圍及週期。' 26 500 1246 30
+$note=New-Label '帳號右側圖示：紙飛機＝手動發送 hi（不自動查詢）；時鐘＝開關自動發送排程（5h 重置後 1 分鐘自動發送並查詢，需先查詢額度；重啟即關閉）。雙擊帳號可單獨查詢額度。' 26 500 1246 30
 $note.Font=New-Object Drawing.Font('Microsoft JhengHei UI', 8)
 $script:CurrentPage = $agTab
 $agTitle = New-Label 'Antigravity 帳號切換' 24 18 520 34
 $agTitle.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 17, [Drawing.FontStyle]::Bold)
+$agModelSettings = New-Button '發送模型設定' 756 16 154 { Show-WakeupModelSettingsDialog }
 $agCurrentLabel = New-Label '正在讀取登入資料…' 26 62 1066 44
 $agSave = New-Button '儲存目前帳號' 1088 62 184 {
     Invoke-Action {
@@ -1498,8 +1721,16 @@ $agSave = New-Button '儲存目前帳號' 1088 62 184 {
 }
 $agList = New-Object Windows.Forms.ListView
 $agList.SetBounds(26,118,1246,246); $agList.View='Details'; $agList.FullRowSelect=$true; $agList.MultiSelect=$false; $agList.HideSelection=$false; $agList.ShowItemToolTips=$true
-foreach ($column in @(@('帳號',180),@('方案',55),@('模型／5 小時額度與重置',320),@('每週額度與重置',280),@('使用中',60),@('查詢狀態',190),@('備份時間',140))) { [void]$agList.Columns.Add($column[0],$column[1]) }
+foreach ($column in @(@('帳號',260),@('方案',55),@('模型／5 小時額度與重置',285),@('每週額度與重置',255),@('使用中',60),@('查詢狀態',190),@('備份時間',140))) { [void]$agList.Columns.Add($column[0],$column[1]) }
+Enable-ListViewSendIcon $agList -Antigravity
 $agTab.Controls.Add($agList)
+$agList.Add_MouseDoubleClick({
+    param($sender, $e)
+    if ($e.Button -ne [Windows.Forms.MouseButtons]::Left) { return }
+    if (Test-ListViewActionIconHit $sender $e.X $e.Y) { return }
+    $item = Get-ListViewItemAt $sender $e.X $e.Y
+    if ($item) { Request-AccountQuota $item -Antigravity }
+})
 $agSwitch = New-Button '切換並重新啟動' 26 380 160 {
     Invoke-Action {
         if (!$agList.SelectedItems.Count) { throw '請先選擇要切換的 Antigravity 帳號。' }
@@ -1529,9 +1760,9 @@ $agLog = New-Button '查看日誌 (Log)' 1114 16 158 {
 }
 $agStatus = New-Label '只切換 Antigravity 認證；保留工作區、對話及設定。' 26 430 1066 40
 $agStatus.ForeColor = [Drawing.Color]::FromArgb(45,75,90)
-$agNote = New-Label 'G：Gemini、C：Claude/GPT；* 為模型額度（週期未標示）。括號為重置時間／剩餘天數；未提供的額度不估算。' 26 480 1066 42
+$agNote = New-Label '帳號右側圖示：紙飛機＝手動發送 hi（預設 gemini-helium-low，不自動查詢）；時鐘＝開關自動發送排程（5h 重置後 1 分鐘自動發送並查詢，需先查詢額度；重啟即關閉）。雙擊帳號可單獨查詢額度。G：Gemini、C：Claude/GPT；* 為模型額度（週期未標示）。' 26 480 1246 42
 $agNote.Font = New-Object Drawing.Font('Microsoft JhengHei UI', 8)
-$script:Buttons=@($save,$switch,$login,$restore,$addApiKey,$delete,$billing,$refresh,$viewLog,$agSave,$agSwitch,$agRestore,$agLogin,$agDelete,$agRefresh,$agLog)
+$script:Buttons=@($save,$switch,$login,$restore,$addApiKey,$delete,$billing,$refresh,$viewLog,$codexModelSettings,$agSave,$agSwitch,$agRestore,$agLogin,$agDelete,$agRefresh,$agLog,$agModelSettings)
 if ($IsolatedAntigravityTestPath) {
     foreach ($button in $codexTab.Controls) { if ($button -is [Windows.Forms.Button]) { $button.Enabled=$false } }
     $currentLabel.Text = '獨立測試模式：未讀取既有 Codex 帳號與備份。'
@@ -1539,7 +1770,7 @@ if ($IsolatedAntigravityTestPath) {
 }
 $quotaTimer = New-Object Windows.Forms.Timer
 $quotaTimer.Interval = 200
-$quotaTimer.Add_Tick({ Update-CodexBillingCycles; Start-NextQuotaQuery; Update-QuotaResults; Update-AGQuotaResults })
+$quotaTimer.Add_Tick({ Update-CodexBillingCycles; Start-NextQuotaQuery; Update-QuotaResults; Update-AGQuotaResults; Update-WakeupResults; Update-AutoWakeupSchedules })
 function Initialize-WebDashboardTab {
     $script:CurrentPage = $webTab
 
@@ -1808,7 +2039,7 @@ function Initialize-WebDashboardTab {
 Initialize-WebDashboardTab
 Initialize-GuildView
 $form.Add_Shown({ if ($script:CurrentViewMode -eq 'Guild') { Update-GuildView } })
-$form.Add_FormClosing({ $quotaTimer.Stop(); Stop-QuotaQueries; Stop-AGQuotaQueries; Stop-WebDashboard })
+$form.Add_FormClosing({ $quotaTimer.Stop(); Stop-QuotaQueries; Stop-AGQuotaQueries; Stop-AutoWakeupSchedules; Stop-WakeupJobs; Stop-WebDashboard })
 try {
     if ($PreviewPath) {
         $currentLabel.Text='登入檔帳號：account-a@example.invalid'
@@ -1882,7 +2113,7 @@ $form.Close()
         [void]$form.ShowDialog()
     }
 } finally {
-    $quotaTimer.Stop(); $quotaTimer.Dispose(); Stop-QuotaQueries; Stop-AGQuotaQueries; Stop-WebDashboard
+    $quotaTimer.Stop(); $quotaTimer.Dispose(); Stop-QuotaQueries; Stop-AGQuotaQueries; Stop-AutoWakeupSchedules; Stop-WakeupJobs; Stop-WebDashboard
     if (!$isPreviewMode) { Write-SwitcherLog 'INFO' '切換工具視窗已結束' }
     $form.Dispose()
     if ($appIcon) { $appIcon.Dispose() }

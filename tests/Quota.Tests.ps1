@@ -148,6 +148,33 @@ try {
         Stop-QuotaQueries
         Check (!$script:QuotaJobs.Count -and $t.GetAwaiter().GetResult().Status -eq 'Canceled') '重新整理／切換取消前一輪'
     }
+    function Get-Identity { @{ AuthMode='chatgpt' } }
+    function Start-CodexQuotaRequest($Job) {
+        $script:queried = $Job.Key
+        $Job.Task = $script:task
+    }
+    function Write-SwitcherLog { throw '切換前重查發生例外' }
+    $script:Utf8 = [Text.Encoding]::UTF8
+    $script:AGQuotaJobs = @()
+    $script:NextQuotaStart = 0
+    $outgoing = @{ Identity=@{ Key='B' }; Bytes=$script:Utf8.GetBytes('{"tokens":{}}') }
+    $finished = $script:task
+    $script:task = [Threading.Tasks.Task]::Delay(10000)
+    Update-OutgoingQuota $outgoing
+    Check ($script:queried -eq 'B' -and !$script:QuotaJobs[0].Task.IsCompleted) '不等待切出帳號查詢完成'
+    Stop-QuotaQueries -KeepOutgoing
+    Check ($script:QuotaJobs.Count -eq 1 -and $script:QuotaJobs[0].Generation -eq $script:QuotaGeneration) '切換後保留背景工作'
+    $script:QuotaJobs[0].Task = $finished
+    Update-QuotaResults
+    Check (!$script:QuotaJobs.Count -and $list.Items['B'].SubItems[1].Text -eq 'plus') '切換後更新原帳號'
+    Update-OutgoingQuota $outgoing
+    Check ($script:QuotaJobs.Count -eq 1 -and !$script:QuotaJobs[0].Task) '共用間隔內先排隊'
+    Stop-OutgoingQuota 'B'
+    Check (!$script:QuotaJobs.Count) '清除帳號時取消背景工作'
+    $script:queried = ''
+    $outgoing.Identity.Key = 'missing'
+    Update-OutgoingQuota $outgoing
+    Check (!$script:queried -and !$script:QuotaJobs.Count) '未儲存帳號略過重查'
     $form.Dispose()
     Update-QuotaResults
     Check (!$script:QuotaJobs.Count) '視窗關閉後不更新控制項'
