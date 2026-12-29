@@ -85,7 +85,7 @@
 ## 🚀 快速開始
 
 > [!NOTE]
-> `dist/` 由 `.gitignore` 排除，不會納入 Git 版控；若您從原始碼複製專案，可直接啟動 `src\CodexAccountSwitcher.exe`，或依「方式三」在本機建置發行包（或改由 GitHub Releases 取得預編譯發行檔）。
+> `dist/` 提供納入版控的 Windows 安裝檔、免安裝 ZIP 與 SHA-256 校驗清單。您也可以直接啟動 `src\CodexAccountSwitcher.exe`，或依「方式三」在本機重新建置。
 
 ### 方式一：使用 GUI 安裝程式（推薦）
 1. 執行發行檔 `Setup-CodexAntigravitySwitcher.exe`（來自 GitHub Releases 或本機建置產出的 `dist\`）。
